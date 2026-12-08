@@ -1,6 +1,6 @@
 # ESP Host Bridge Add-on Repository
 
-Home Assistant add-on for Host Bridge 5.0.0.
+Home Assistant add-on for Host Bridge 5.1.0.
 
 ## Install
 
