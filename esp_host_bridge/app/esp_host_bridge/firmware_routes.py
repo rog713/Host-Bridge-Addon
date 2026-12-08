@@ -1,4 +1,4 @@
-"""The Firmware tab: its routes and its HTML (step 7 of docs/ESP_IDF_MIGRATION_PLAN.md).
+"""The Firmware tab: its routes and its HTML.
 
 What the tab offers follows the display's DEV: its CAPS decide which actions show. A display that sends no DEV (the
 ESPHome firmware) keeps its telemetry and gets no firmware actions, except recovery with esptool, which checks the

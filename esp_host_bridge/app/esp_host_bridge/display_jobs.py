@@ -1,4 +1,4 @@
-"""The agent's firmware and settings work for the web page's Firmware tab (step 7 of docs/ESP_IDF_MIGRATION_PLAN.md).
+"""The agent's firmware and settings work for the web page's Firmware tab.
 
 The web UI writes one command a line on the agent's standard input (display_feed.CommandReader); the agent answers
 with "fw" feed events (display_feed.FeedWriter.fw). The commands:
