@@ -10,28 +10,34 @@ let nextCommLogId = Number(hostMetricsBoot.nextCommLogId || 1);
 if (!Number.isFinite(nextCommLogId) || nextCommLogId < 1) nextCommLogId = 1;
 let lastStatusPayload = null;
 let currentViewMode = 'setup';
-let currentEspPreviewPage = 'home';
 let lastMonitorDashboardSignature = '';
 let lastMonitorDetailSignature = '';
-let lastPreviewCardSignature = '';
-let lastPreviewUiSignature = '';
 let mainLogRows = [];
+let commLogRows = [];
 let hideMetricLogs = false;
-const ESP_PREVIEW_LONG_PRESS_MS = 420;
-const ESP_PREVIEW_SWIPE_THRESHOLD = 36;
-let espPreviewDockerItems = [];
-let espPreviewVmItems = [];
-let espPreviewDockerOverrides = Object.create(null);
-let espPreviewVmOverrides = Object.create(null);
-let espPreviewActiveModal = null;
-const ESP_PREVIEW_PAGE_KEY = 'esp_host_bridge_esp_preview_page_v1';
-const ESP_PREVIEW_PAGE_KEY_LEGACY = 'host_metrics_esp_preview_page_v1';
+let mainLogFilter = 'all';
+let followMainLogs = true;
+let followCommLogs = true;
+let lastPollWarnAt = 0;
 const VIEW_MODE_KEY = 'esp_host_bridge_view_mode_v1';
 const VIEW_MODE_KEY_LEGACY = 'host_metrics_view_mode_v1';
 const HIDE_METRIC_LOGS_KEY = 'esp_host_bridge_hide_metric_logs_v1';
 const HIDE_METRIC_LOGS_KEY_LEGACY = 'host_metrics_hide_metric_logs_v1';
+const LOG_FILTER_KEY = 'esp_host_bridge_log_filter_v1';
+const LOG_FILTER_KEY_LEGACY = 'host_metrics_log_filter_v1';
+const FOLLOW_MAIN_LOGS_KEY = 'esp_host_bridge_follow_main_logs_v1';
+const FOLLOW_MAIN_LOGS_KEY_LEGACY = 'host_metrics_follow_main_logs_v1';
+const FOLLOW_COMM_LOGS_KEY = 'esp_host_bridge_follow_comm_logs_v1';
+const FOLLOW_COMM_LOGS_KEY_LEGACY = 'host_metrics_follow_comm_logs_v1';
 const UI_SECTIONS_KEY = 'esp_host_bridge_ui_sections_v1';
 const UI_SECTIONS_KEY_LEGACY = 'host_metrics_ui_sections_v1';
+const SETUP_PANE_KEY = 'esp_host_bridge_setup_pane_v1';
+const SETUP_PANE_KEY_LEGACY = 'host_metrics_setup_pane_v1';
+const SETUP_SUBPANE_KEY_PREFIX = 'esp_host_bridge_setup_subpane_v1_';
+const SETUP_SUBPANE_KEY_PREFIX_LEGACY = 'host_metrics_setup_subpane_v1_';
+const THEME_MODE_KEY = 'esp_host_bridge_theme_mode_v1';
+const THEME_MODE_KEY_LEGACY = 'host_metrics_theme_mode_v1';
+let themeModeMediaQuery = null;
 
 function routeUrl(key, fallback) {
   const value = hostMetricsRoutes[key];
@@ -39,38 +45,11 @@ function routeUrl(key, fallback) {
   return fallback;
 }
 
-function previewUiSnapshot(s) {
-  const preview = (s && s.preview_ui && typeof s.preview_ui === 'object') ? s.preview_ui : hostMetricsBoot.preview_ui;
-  return (preview && typeof preview === 'object') ? preview : {};
-}
-function previewUiMode(s) {
-  return previewUiSnapshot(s).mode === 'homeassistant' ? 'homeassistant' : 'host';
-}
-function previewPageOrder(s) {
-  const rows = previewUiSnapshot(s).page_order;
-  return Array.isArray(rows) && rows.length ? rows : ['home'];
-}
-function previewPageMeta(s, page) {
-  const pages = previewUiSnapshot(s).pages;
-  const map = (pages && typeof pages === 'object') ? pages : {};
-  const meta = map && map[page];
-  if (meta && typeof meta === 'object') return meta;
-  const home = map && map.home;
-  return (home && typeof home === 'object') ? home : { page_id: 'home', dom_id: 'espPageHome', title: 'HOME', footer: 'HOME', nav: {} };
-}
-function previewTabs(s) {
-  const rows = previewUiSnapshot(s).tabs;
-  return Array.isArray(rows) ? rows : [];
-}
-function previewHomeButtons(s) {
-  const rows = previewUiSnapshot(s).home_buttons;
-  return Array.isArray(rows) ? rows : [];
-}
-function previewModalMeta(s, target) {
-  const modals = previewUiSnapshot(s).modals;
-  const map = (modals && typeof modals === 'object') ? modals : {};
-  const meta = map && map[target];
-  return (meta && typeof meta === 'object') ? meta : {};
+async function integrationHealthEntry(s, integrationId) {
+  const rows = (s && s.integration_health && typeof s.integration_health === 'object') ? s.integration_health : {};
+  const key = String(integrationId || '').trim().toLowerCase();
+  const row = rows && rows[key];
+  return (row && typeof row === 'object') ? row : {};
 }
 function setMetricCardHeading(valueId, iconClass, labelText) {
   const valueEl = document.getElementById(valueId);
@@ -84,104 +63,132 @@ function setCardHeading(valueId, labelText) {
   if (!labelEl) return;
   labelEl.textContent = labelText;
 }
-function renderPreviewUi(s) {
-  const preview = previewUiSnapshot(s);
-  const signature = JSON.stringify(preview);
-  if (signature === lastPreviewUiSignature) return;
-  lastPreviewUiSignature = signature;
-
-  const tabsBox = document.getElementById('espPreviewTabs');
-  if (tabsBox) {
-    tabsBox.innerHTML = previewTabs(s).map((tab) => {
-      const pageId = escapeHtml(String(tab && tab.page_id || 'home'));
-      const label = escapeHtml(String(tab && tab.label || pageId));
-      const iconClass = escapeHtml(String(tab && tab.icon_class || 'mdi-application-outline'));
-      return `<button class="secondary" type="button" data-esp-page="${pageId}"><span class="mdi ${iconClass}" aria-hidden="true"></span>${label}</button>`;
-    }).join('');
-  }
-
-  const homeButtonsBox = document.getElementById('espHomeNavButtons');
-  if (homeButtonsBox) {
-    homeButtonsBox.innerHTML = previewHomeButtons(s).map((button) => {
-      const target = escapeHtml(String(button && button.target_page || 'home'));
-      const position = escapeHtml(String(button && button.position || ''));
-      const title = escapeHtml(String(button && button.title || target));
-      const iconClass = escapeHtml(String(button && button.icon_class || 'mdi-circle-outline'));
-      const longTarget = escapeHtml(String(button && button.long_target_page || ''));
-      const longAttr = longTarget ? ` data-esp-long-nav="${longTarget}"` : '';
-      return `<div class="esp-home-btn ${position}" data-esp-nav="${target}"${longAttr} title="${title}"><span class="mdi ${iconClass}"></span></div>`;
-    }).join('');
-  }
-
-  ['docker', 'vms'].forEach((target) => {
-    const meta = previewModalMeta(s, target);
-    const modal = document.getElementById(target === 'docker' ? 'espDockerModal' : 'espVmsModal');
-    if (!modal) return;
-    const icon = modal.querySelector('.esp-preview-modal-heading .mdi');
-    const title = modal.querySelector('.esp-preview-modal-title');
-    const subtitle = modal.querySelector('.esp-preview-modal-subtitle');
-    if (icon) icon.className = `mdi ${String(meta && meta.icon_class || 'mdi-puzzle-outline')}`;
-    if (title) title.textContent = String(meta && meta.title || target.toUpperCase());
-    if (subtitle) subtitle.textContent = String(meta && meta.subtitle || '');
-  });
-
-  renderPreviewActionGroups(s);
-  setEspPreviewPage(currentEspPreviewPage);
-}
 function workloadMetricFlag(metrics, key) {
   if (!metrics || !Object.prototype.hasOwnProperty.call(metrics, key)) return null;
   const value = Number(metrics[key]);
   return Number.isFinite(value) ? value : null;
 }
+function clearStatusTone(el) {
+  if (!el) return;
+  el.classList.remove('ok', 'warn', 'danger');
+  const box = el.closest('.status-box');
+  if (box) box.classList.remove('is-ok', 'is-warn', 'is-danger');
+}
+function setStatusTone(el, tone) {
+  if (!el) return;
+  clearStatusTone(el);
+  if (!tone) return;
+  el.classList.add(tone);
+  const box = el.closest('.status-box');
+  if (box) box.classList.add(`is-${tone}`);
+}
+function warnPollSection(name, err) {
+  const now = Date.now();
+  if (now - lastPollWarnAt < 10000) return;
+  lastPollWarnAt = now;
+  if (typeof console !== 'undefined' && console.warn) {
+    console.warn(`Host Bridge live update failed in ${name}`, err);
+  }
+}
+function runPollSection(name, fn) {
+  try {
+    fn();
+  } catch (err) {
+    warnPollSection(name, err);
+  }
+}
+function liveStatusElements(key) {
+  return Array.from(document.querySelectorAll('[data-live-status]')).filter((el) => el.getAttribute('data-live-status') === key);
+}
+function setLiveStatusText(el, text) {
+  if (!el) return;
+  el.textContent = String(text);
+}
+function setLiveStatus(key, text, tone) {
+  liveStatusElements(key).forEach((el) => {
+    clearStatusTone(el);
+    if (tone) setStatusTone(el, tone);
+    setLiveStatusText(el, text);
+  });
+}
+function liveWifiSignalClass(rssi) {
+  if (!Number.isFinite(rssi)) return 'warn';
+  if (rssi >= -67) return 'ok';
+  if (rssi >= -78) return 'warn';
+  return 'danger';
+}
+function updateLiveStatusFields(s) {
+  const cs = (s && s.comm_status && typeof s.comm_status === 'object') ? s.comm_status : {};
+  const es = (s && s.esp_status && typeof s.esp_status === 'object') ? s.esp_status : {};
+  setLiveStatus('agent', s && s.running ? 'Running' : 'Stopped', s && s.running ? 'ok' : 'danger');
+  const serialConnected = cs.serial_connected;
+  setLiveStatus('serial', serialConnected === true ? 'Live' : serialConnected === false ? 'Offline' : 'Unknown', serialConnected === true ? 'ok' : serialConnected === false ? 'danger' : '');
+  const age = Number(s && s.last_metrics_age_s);
+  let telemetryText = 'Waiting';
+  let telemetryTone = '';
+  if (Number.isFinite(age)) {
+    if (age <= 3) { telemetryText = 'Live'; telemetryTone = 'ok'; }
+    else if (age <= 10) { telemetryText = 'Delayed'; telemetryTone = 'warn'; }
+    else { telemetryText = 'Stale'; telemetryTone = 'danger'; }
+  }
+  setLiveStatus('telemetry', telemetryText, telemetryTone);
+  const state = String(es.wifi_state || '').trim().toUpperCase();
+  const rssi = Number(es.wifi_rssi_dbm);
+  if (state === 'CONNECTED') {
+    setLiveStatus('wifi', 'Connected', 'ok');
+    setLiveStatus('wifi-signal', Number.isFinite(rssi) ? `${Math.round(rssi)} dBm` : '--', liveWifiSignalClass(rssi));
+  } else if (state === 'DISCONNECTED') {
+    setLiveStatus('wifi', 'Offline', 'danger');
+    setLiveStatus('wifi-signal', 'Offline', 'danger');
+  } else {
+    setLiveStatus('wifi', 'Unknown', '');
+    setLiveStatus('wifi-signal', '--', 'warn');
+  }
+  setLiveStatus('platform-mode', platformModeLabel(s && s.platform_mode), 'ok');
+  const sleeping = es.display_sleeping;
+  setLiveStatus('display', sleeping === true ? 'Sleeping' : sleeping === false ? 'Awake' : '--', sleeping === true ? 'danger' : sleeping === false ? 'ok' : '');
+}
 async function pollStatus() {
   try {
     const r = await fetch(routeUrl('status', 'api/status'));
     const s = await r.json();
-    const started = s.started_at ? new Date(s.started_at * 1000).toLocaleString() : '--';
-    const agentEl = document.getElementById('statusAgent');
-    const pidEl = document.getElementById('statusPid');
-    const startedEl = document.getElementById('statusStarted');
-    const exitEl = document.getElementById('statusLastExit');
-    if (agentEl) agentEl.textContent = s.running ? 'Running' : 'Stopped';
-    if (pidEl) pidEl.textContent = s.pid ?? '--';
-    if (startedEl) startedEl.textContent = started;
-    if (exitEl) exitEl.textContent = s.last_exit ?? '--';
     lastStatusPayload = s;
-    renderPreviewUi(s);
-    renderPreviewCards(s);
-    updateTelemetryHealth(s);
-    updateSerialHealth(s);
-    updateHostNameStatus(s);
-    updateActiveIfaceStatus(s);
-    updateDisplaySleepStatus(s);
-    updateEspWifiStatus(s);
-    updateEspBootHealth(s);
-    updateMetricPreview(s.last_metrics || {});
-    updateMonitorDashboard(s);
-  } catch (_) {}
+    runPollSection('status fields', () => updateLiveStatusFields(s));
+    runPollSection('telemetry health', () => updateTelemetryHealth(s));
+    runPollSection('serial health', () => updateSerialHealth(s));
+    runPollSection('host name', () => updateHostNameStatus(s));
+    runPollSection('platform mode', () => updatePlatformModeStatus(s));
+    runPollSection('display sleep', () => updateDisplaySleepStatus(s));
+    runPollSection('ESP Wi-Fi', () => updateEspWifiStatus(s));
+    runPollSection('ESP boot', () => updateEspBootHealth(s));
+    runPollSection('monitor dashboard', () => updateMonitorDashboard(s));
+    runPollSection('telemetry source hints', () => updateTelemetrySourceHints(s));
+  } catch (err) {
+    warnPollSection('status fetch', err);
+  }
 }
 function updateTelemetryHealth(s) {
   const el = document.getElementById('telemetryHealth');
   if (!el) return;
   const ageRaw = s && s.last_metrics_age_s;
   const age = Number(ageRaw);
-  el.classList.remove('ok', 'warn', 'danger');
+  clearStatusTone(el);
   if (!Number.isFinite(age)) {
-    el.textContent = 'Telemetry: Waiting';
+    el.textContent = 'Waiting';
     return;
   }
   if (age <= 3) {
-    el.classList.add('ok');
-    el.textContent = `Telemetry: Live (${Math.round(age)}s)`;
+    setStatusTone(el, 'ok');
+    el.textContent = 'Live';
     return;
   }
   if (age <= 10) {
-    el.classList.add('warn');
-    el.textContent = `Telemetry: Delayed (${Math.round(age)}s)`;
+    setStatusTone(el, 'warn');
+    el.textContent = 'Delayed';
     return;
   }
-  el.classList.add('danger');
-  el.textContent = `Telemetry: Stale (${Math.round(age)}s)`;
+  setStatusTone(el, 'danger');
+  el.textContent = 'Stale';
 }
 function updateSerialHealth(s) {
   const cs = (s && s.comm_status && typeof s.comm_status === 'object') ? s.comm_status : {};
@@ -189,16 +196,16 @@ function updateSerialHealth(s) {
   const recEl = document.getElementById('serialReconnects');
   const ageEl = document.getElementById('serialEventAge');
   if (serialEl) {
-    serialEl.classList.remove('ok', 'warn', 'danger');
+    clearStatusTone(serialEl);
     const v = cs.serial_connected;
     if (v === true) {
-      serialEl.classList.add('ok');
-      serialEl.textContent = 'Serial: Connected';
+      setStatusTone(serialEl, 'ok');
+      serialEl.textContent = 'Live';
     } else if (v === false) {
-      serialEl.classList.add('danger');
-      serialEl.textContent = 'Serial: Disconnected';
+      setStatusTone(serialEl, 'danger');
+      serialEl.textContent = 'Offline';
     } else {
-      serialEl.textContent = 'Serial: Unknown';
+      serialEl.textContent = 'Unknown';
     }
   }
   if (recEl) {
@@ -220,18 +227,42 @@ function updateSerialHealth(s) {
     }
   }
 }
-function updateActiveIfaceStatus(s) {
-  const el = document.getElementById('activeIfaceStatus');
+function fmtUptimeShort(value) {
+  const x = Number(value);
+  if (!Number.isFinite(x)) return '--';
+  const t = Math.max(0, x);
+  if (t < 60) return `${Math.round(t)}s`;
+  if (t < 3600) return `${Math.round(t / 60)}m`;
+  if (t < 86400) return `${Math.round(t / 3600)}h`;
+  return `${Math.round(t / 86400)}d`;
+}
+// The host's platform (status.platform_mode, the power defaults' os): the words of telemetry/hostinfo.py.
+function platformModeLabel(value) {
+  const mode = String(value || '').trim().toLowerCase().replace(/[-_]/g, '');
+  const labels = { linux: 'Linux', macos: 'macOS', unraid: 'Unraid', homeassistant: 'Home Assistant' };
+  return labels[mode] || 'Standalone';
+}
+function updatePlatformModeStatus(s) {
+  const el = document.getElementById('platformModeStatus');
   if (!el) return;
-  el.classList.remove('ok', 'warn', 'danger');
-  const active = (s && typeof s.active_iface === 'string') ? s.active_iface.trim() : '';
-  if (!active) {
-    el.classList.add('warn');
-    el.textContent = 'Active Interface: Auto';
+  clearStatusTone(el);
+  setStatusTone(el, 'ok');
+  el.textContent = platformModeLabel(s && s.platform_mode);
+}
+function updateEspUptimeStatus(s) {
+  const el = document.getElementById('espUptimeStatus');
+  if (!el) return;
+  clearStatusTone(el);
+  const es = (s && s.esp_status && typeof s.esp_status === 'object') ? s.esp_status : {};
+  const metrics = (s && s.last_metrics && typeof s.last_metrics === 'object') ? s.last_metrics : {};
+  const uptime = fmtUptimeShort(es.last_boot_age_s != null ? es.last_boot_age_s : metrics.UP);
+  if (uptime === '--') {
+    setStatusTone(el, 'warn');
+    el.textContent = '--';
     return;
   }
-  el.classList.add('ok');
-  el.textContent = `Active Interface: ${active}`;
+  setStatusTone(el, 'ok');
+  el.textContent = uptime;
 }
 function updateHostNameStatus(s) {
   const el = document.getElementById('hostNameStatus');
@@ -249,59 +280,60 @@ function updateHostNameStatus(s) {
 function updateDisplaySleepStatus(s) {
   const el = document.getElementById('displaySleepStatus');
   if (!el) return;
-  el.classList.remove('ok', 'warn', 'danger');
+  clearStatusTone(el);
   const es = (s && s.esp_status && typeof s.esp_status === 'object') ? s.esp_status : {};
   const sleeping = es.display_sleeping;
   if (sleeping === true) {
-    el.classList.add('warn');
-    el.textContent = 'Display: Sleeping';
+    setStatusTone(el, 'danger');
+    el.textContent = 'Sleeping';
     return;
   }
   if (sleeping === false) {
-    el.classList.add('ok');
-    el.textContent = 'Display: Awake';
+    setStatusTone(el, 'ok');
+    el.textContent = 'Awake';
     return;
   }
-  el.textContent = 'Display: --';
+  el.textContent = '--';
 }
 function updateEspWifiStatus(s) {
   const es = (s && s.esp_status && typeof s.esp_status === 'object') ? s.esp_status : {};
   const statusEl = document.getElementById('espWifiStatus');
-  const detailEl = document.getElementById('espWifiDetail');
+  const signalEl = document.getElementById('espWifiSignalStatus');
   const state = String(es.wifi_state || '').trim().toUpperCase();
   const ssid = String(es.wifi_ssid || '').trim();
-  const ip = String(es.wifi_ip || '').trim();
   const rssi = Number(es.wifi_rssi_dbm);
-  const age = Number(es.wifi_age_s);
   if (statusEl) {
-    statusEl.classList.remove('ok', 'warn', 'danger');
+    clearStatusTone(statusEl);
     if (state === 'CONNECTED') {
-      statusEl.classList.add('ok');
-      statusEl.textContent = 'ESP Wi-Fi: Connected';
+      setStatusTone(statusEl, 'ok');
+      statusEl.textContent = 'Connected';
     } else if (state === 'DISCONNECTED') {
-      statusEl.classList.add('danger');
-      statusEl.textContent = 'ESP Wi-Fi: Disconnected';
+      setStatusTone(statusEl, 'danger');
+      statusEl.textContent = 'Offline';
     } else {
-      statusEl.textContent = 'ESP Wi-Fi: --';
+      statusEl.textContent = 'Unknown';
     }
   }
-  if (detailEl) {
-    detailEl.classList.remove('ok', 'warn', 'danger');
-    if (state === 'CONNECTED') {
-      const parts = [];
-      if (ssid) parts.push(ssid);
-      if (ip) parts.push(ip);
-      if (Number.isFinite(rssi)) parts.push(`${Math.round(rssi)} dBm`);
-      detailEl.classList.add('ok');
-      detailEl.textContent = `ESP Wi-Fi Detail: ${parts.length ? parts.join(' • ') : 'Connected'}`;
+  if (signalEl) {
+    clearStatusTone(signalEl);
+    if (state === 'CONNECTED' && Number.isFinite(rssi)) {
+      if (rssi >= -67) setStatusTone(signalEl, 'ok');
+      else if (rssi >= -78) setStatusTone(signalEl, 'warn');
+      else setStatusTone(signalEl, 'danger');
+      signalEl.textContent = `${Math.round(rssi)} dBm`;
+      return;
+    }
+    if (state === 'CONNECTED' && ssid) {
+      setStatusTone(signalEl, 'warn');
+      signalEl.textContent = ssid;
       return;
     }
     if (state === 'DISCONNECTED') {
-      detailEl.classList.add('danger');
-      detailEl.textContent = `ESP Wi-Fi Detail: ${Number.isFinite(age) ? `Last update ${fmtAgeSec(age)}` : 'Disconnected'}`;
+      setStatusTone(signalEl, 'danger');
+      signalEl.textContent = 'Offline';
       return;
     }
-    detailEl.textContent = 'ESP Wi-Fi Detail: --';
+    signalEl.textContent = '--';
   }
 }
 function updateEspBootHealth(s) {
@@ -345,112 +377,6 @@ function metricText(id, text) {
   const el = document.getElementById(id);
   if (el) el.textContent = text;
 }
-function previewCards(s) {
-  return Array.isArray(s && s.preview_cards) ? s.preview_cards : [];
-}
-function previewActionGroups(s) {
-  return Array.isArray(s && s.preview_action_groups) ? s.preview_action_groups : [];
-}
-function previewActionGroup(s, target) {
-  const needle = String(target || '').trim().toLowerCase();
-  return previewActionGroups(s).find((row) => String(row && row.target || '').trim().toLowerCase() === needle) || null;
-}
-function summaryBarChips(s) {
-  return Array.isArray(s && s.summary_bar) ? s.summary_bar : [];
-}
-function renderPreviewCards(s) {
-  const box = document.getElementById('metricsPreview');
-  if (!box) return;
-  const cards = previewCards(s);
-  const signature = JSON.stringify(cards);
-  if (signature === lastPreviewCardSignature) return;
-  lastPreviewCardSignature = signature;
-  if (!cards.length) {
-    box.innerHTML = '<div class="metric-card"><div class="metric-label">Telemetry</div><div class="metric-value">Waiting...</div><div class="metric-sub">No preview metadata</div></div>';
-    return;
-  }
-  box.innerHTML = cards.map((card) => `<div class="metric-card">
-    <div class="metric-label"><span class="metric-icon" aria-hidden="true"><span class="mdi ${escapeHtml(String(card && card.icon_class || 'mdi-chart-box-outline'))}"></span></span>${escapeHtml(String(card && card.label || card.card_id || 'Metric'))}</div>
-    <div class="metric-value" id="m${escapeHtml(String(card && card.card_id || 'Metric'))}">Waiting...</div>
-    <div class="metric-sub">${escapeHtml(String(card && card.subtext || ''))}</div>
-  </div>`).join('');
-}
-function previewCardText(card, metrics, workloadMode) {
-  const key = String(card && card.metric_key || '').trim();
-  const secondaryKey = String(card && card.secondary_metric_key || '').trim();
-  const has = (k) => !!k && Object.prototype.hasOwnProperty.call(metrics, k) && metrics[k] !== '' && metrics[k] !== null && metrics[k] !== undefined;
-  switch (String(card && card.render_kind || '')) {
-    case 'percent_metric':
-      return has(key) ? `${metrics[key]}%` : 'Waiting...';
-    case 'temp_metric':
-      return has(key) ? `${metrics[key]}°C` : 'Waiting...';
-    case 'pair_metric': {
-      const left = has(key) ? `${metrics[key]}` : '...';
-      const right = has(secondaryKey) ? `${metrics[secondaryKey]}` : '...';
-      return `${left} / ${right}`;
-    }
-    case 'disk_temp_usage': {
-      const left = has(key) ? `${metrics[key]}°C` : '...';
-      const right = has(secondaryKey) ? `${metrics[secondaryKey]}%` : '...';
-      return `${left} / ${right}`;
-    }
-    case 'docker_preview_counts': {
-      const dr = has('DOCKRUN') ? metrics.DOCKRUN : '...';
-      const ds = has('DOCKSTOP') ? metrics.DOCKSTOP : '...';
-      const du = has('DOCKUNH') ? metrics.DOCKUNH : '...';
-      return `${dr} / ${ds} / ${du}`;
-    }
-    case 'vm_preview_counts': {
-      const vr = has('VMSRUN') ? metrics.VMSRUN : '...';
-      if (workloadMode === 'homeassistant') return `${vr}`;
-      const vp = has('VMSPAUSE') ? metrics.VMSPAUSE : '...';
-      const vs = has('VMSSTOP') ? metrics.VMSSTOP : '...';
-      return `${vr} / ${vp} / ${vs}`;
-    }
-    default:
-      return has(key) ? String(metrics[key]) : 'Waiting...';
-  }
-}
-function updateSummaryBarFromMetadata(s, workloadMode) {
-  const metrics = (s && s.last_metrics && typeof s.last_metrics === 'object') ? s.last_metrics : {};
-  const overview = (s && s.integration_overview && typeof s.integration_overview === 'object') ? s.integration_overview : {};
-  summaryBarChips(s).forEach((chip) => {
-    const id = `sum${String(chip && chip.chip_id || '').trim()}`;
-    switch (String(chip && chip.render_kind || '')) {
-      case 'agent_running':
-        metricText(id, s.running ? 'Running' : 'Stopped');
-        break;
-      case 'workload_summary':
-        if (workloadMode === 'homeassistant') metricText(id, 'A ' + String(metrics.DOCKRUN ?? '--') + '/' + String(metrics.DOCKSTOP ?? '--') + ' • I ' + String(metrics.VMSRUN ?? '--'));
-        else metricText(id, 'D ' + String(metrics.DOCKRUN ?? '--') + '/' + String(metrics.DOCKSTOP ?? '--') + ' • VM ' + String(metrics.VMSRUN ?? '--') + '/' + String(metrics.VMSPAUSE ?? '--') + '/' + String(metrics.VMSSTOP ?? '--'));
-        break;
-      case 'metrics_age':
-        metricText(id, fmtAgeSec(s.last_metrics_age_s));
-        break;
-      case 'integration_ready': {
-        metricText(id, String(overview.ready_text || '--'));
-        break;
-      }
-      case 'metric_text': {
-        const metricKey = String(chip && chip.metric_key || '').trim();
-        metricText(id, metricKey && Object.prototype.hasOwnProperty.call(metrics, metricKey) ? String(metrics[metricKey]) : String(chip && chip.fallback_text || '--'));
-        break;
-      }
-      default:
-        metricText(id, String(chip && chip.fallback_text || '--'));
-        break;
-    }
-  });
-}
-function updateMetricPreview(metrics) {
-  const m = (metrics && typeof metrics === 'object') ? metrics : {};
-  const cards = previewCards(lastStatusPayload || {});
-  if (!cards.length) return;
-  cards.forEach((card) => {
-    metricText(`m${String(card && card.card_id || '').trim()}`, previewCardText(card, m, previewUiMode(lastStatusPayload)));
-  });
-}
-
 function toNum(v) { const n = Number(v); return Number.isFinite(n) ? n : null; }
 function fmtAgeSec(s) { if (s === null || s === undefined || !Number.isFinite(Number(s))) return '--'; const x = Math.max(0, Number(s)); if (x < 2) return 'just now'; if (x < 60) return String(Math.round(x)) + 's ago'; if (x < 3600) return String(Math.round(x/60)) + 'm ago'; return String(Math.round(x/3600)) + 'h ago'; }
 function fmtUptimeSec(v) { const n = Math.max(0, Math.round(Number(v||0))); const d = Math.floor(n/86400), h = Math.floor((n%86400)/3600), m = Math.floor((n%3600)/60); if (d) return String(d) + 'd ' + String(h) + 'h'; if (h) return String(h) + 'h ' + String(m) + 'm'; return String(m) + 'm'; }
@@ -468,6 +394,20 @@ function fmtEspMBps(kbps) {
   if (MBps < 10) return MBps.toFixed(2);
   if (MBps < 100) return MBps.toFixed(1);
   return Math.round(MBps).toString();
+}
+function fmtNetworkThroughputKbps(kbps) {
+  const n = Number(kbps);
+  if (!Number.isFinite(n)) return '--';
+  const value = Math.max(0, n);
+  if (value >= 1000000) {
+    const gbps = value / 1000000;
+    return `${gbps >= 100 ? Math.round(gbps) : gbps.toFixed(gbps >= 10 ? 1 : 2)} Gbps`;
+  }
+  if (value >= 1000) {
+    const mbps = value / 1000;
+    return `${mbps >= 100 ? Math.round(mbps) : mbps.toFixed(mbps >= 10 ? 1 : 2)} Mbps`;
+  }
+  return `${Math.round(value)} Kbps`;
 }
 function pickNetScaleKbps(values) {
   const buckets = [2000, 4000, 8000, 20000, 40000, 80000, 200000, 400000, 800000, 1000000, 2000000, 2500000, 5000000];
@@ -495,15 +435,6 @@ function setEspSliderValue(fillId, knobId, value, maxValue) {
   const knob = document.getElementById(knobId);
   if (fill) fill.style.width = `${pct}%`;
   if (knob) knob.style.left = `calc(${pct}% - 13px)`;
-}
-function setPreviewBadge(id, text, mode) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.textContent = text;
-  el.classList.remove('is-ok', 'is-stale', 'is-empty');
-  if (mode === 'ok') el.classList.add('is-ok');
-  else if (mode === 'stale') el.classList.add('is-stale');
-  else el.classList.add('is-empty');
 }
 function scaleHistoryToPct(values, maxOverride) {
   const arr = (Array.isArray(values) ? values : []).map((v) => Number(v)).filter((v) => Number.isFinite(v));
@@ -566,6 +497,30 @@ function escapeHtml(text) {
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
 }
+function classifyLogSeverity(text) {
+  const t = String(text || '');
+  if (isMetricLogRowText(t)) {
+    return { key: 'info', label: 'INFO', issue: false };
+  }
+  if (/\b(?:error|critical|exception|traceback|failed|failure)\b/i.test(t)) {
+    return { key: 'error', label: 'ERROR', issue: true };
+  }
+  if (/\b(?:warn|warning|timeout|refused|disconnect|reconnect|offline|stale)\b/i.test(t)) {
+    return { key: 'warn', label: 'WARN', issue: true };
+  }
+  if (/\b(?:info|started|connected|loaded|saved|restarted|enabled|disabled)\b/i.test(t)) {
+    return { key: 'info', label: 'INFO', issue: false };
+  }
+  return { key: 'plain', label: '', issue: false };
+}
+function renderLogRowHtml(text) {
+  const raw = String(text || '').replace(/\r/g, '');
+  const line = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+  if (!line) return '<span class="log-row log-row-empty">&nbsp;</span>';
+  const sev = classifyLogSeverity(line);
+  const badge = sev.label ? `<span class="log-severity severity-${sev.key}">${sev.label}</span>` : '';
+  return `<span class="log-row severity-${sev.key}${sev.issue ? ' is-issue' : ''}">${badge}<span class="log-row-text">${escapeHtml(line)}</span></span>`;
+}
 function isDockerRunningState(state) {
   const s = String(state || '').toLowerCase();
   return s.includes('up') || s.includes('running') || s.includes('healthy');
@@ -576,361 +531,7 @@ function dockerStateKeyFromRaw(state) {
 function dockerStateLabelFromRaw(state) {
   return isDockerRunningState(state) ? 'Running' : 'Stopped';
 }
-function countDockerPreviewItems(items) {
-  const rows = Array.isArray(items) ? items : [];
-  let running = 0;
-  for (const item of rows) if (isDockerRunningState(item && item.state)) running += 1;
-  return { total: rows.length, running, down: Math.max(0, rows.length - running) };
-}
-function countVmPreviewItems(items) {
-  const rows = Array.isArray(items) ? items : [];
-  let running = 0, paused = 0, stopped = 0;
-  for (const item of rows) {
-    const key = String(item && item.stateKey || 'other');
-    if (key === 'running') running += 1;
-    else if (key === 'paused') paused += 1;
-    else if (key === 'stopped') stopped += 1;
-  }
-  return { total: rows.length, running, paused, stopped };
-}
-function buildEspHeadPillHtml(kind, label, value) {
-  return `<div class="esp-head-pill ${kind}"><span class="k">${escapeHtml(label)}</span><span class="n">${escapeHtml(value)}</span></div>`;
-}
-function getEspPreviewMeta(page, s) {
-  return previewPageMeta(s || lastStatusPayload, page);
-}
-function renderEspPageIndicator() {
-  const el = document.getElementById('espPageIndicator');
-  if (!el) return;
-  const meta = getEspPreviewMeta(currentEspPreviewPage, lastStatusPayload);
-  const count = Number(meta.indicator_count || 0);
-  const index = Number(meta.indicator_index || 0);
-  if (!count) {
-    el.innerHTML = '';
-    return;
-  }
-  const dots = [];
-  for (let i = 1; i <= count; i += 1) dots.push(`<span class="esp-page-dot${i === index ? ' active' : ''}"></span>`);
-  el.innerHTML = dots.join('');
-}
-function renderEspTopPills() {
-  const el = document.getElementById('espTopPills');
-  if (!el) return;
-  el.innerHTML = '';
-}
-function refreshEspPreviewChrome() {
-  const meta = getEspPreviewMeta(currentEspPreviewPage, lastStatusPayload);
-  const title = document.getElementById('espTopTitle');
-  const footer = document.getElementById('espFooterPage');
-  if (title) title.textContent = String(meta.title || 'HOME');
-  if (footer) footer.textContent = `Preview • ${String(meta.footer || 'HOME')}`;
-  renderEspPageIndicator();
-  renderEspTopPills();
-}
-function closeEspPreviewModal() {
-  const dockerModal = document.getElementById('espDockerModal');
-  const vmsModal = document.getElementById('espVmsModal');
-  const screen = document.getElementById('espPreviewScreen');
-  if (dockerModal) dockerModal.hidden = true;
-  if (vmsModal) vmsModal.hidden = true;
-  if (screen) screen.classList.remove('modal-open');
-  espPreviewActiveModal = null;
-}
-function renderPreviewActionGroups(s) {
-  ['docker', 'vms'].forEach((target) => {
-    const group = previewActionGroup(s, target);
-    const footer = document.getElementById(target === 'docker' ? 'espDockerModalActions' : 'espVmsModalActions');
-    const footnote = document.getElementById(target === 'docker' ? 'espDockerModalFootnote' : 'espVmsModalFootnote');
-    const actions = Array.isArray(group && group.actions) ? group.actions : [];
-    if (footer) {
-      footer.hidden = actions.length === 0;
-      footer.innerHTML = actions.map((action) => {
-        const cls = escapeHtml(String(action && action.button_class || 'secondary'));
-        const label = escapeHtml(String(action && action.label || action && action.command_id || '--'));
-        const commandId = escapeHtml(String(action && action.command_id || ''));
-        return `<button class="esp-modal-action ${cls}" type="button" data-esp-preview-command="${commandId}">${label}</button>`;
-      }).join('');
-    }
-    if (footnote) {
-      const text = String(group && group.footnote || '');
-      footnote.hidden = !text;
-      footnote.textContent = text;
-    }
-  });
-}
-function applyPreviewCommandOverride(type, name, action) {
-  const patch = (action && typeof action.optimistic_patch === 'object' && action.optimistic_patch) ? action.optimistic_patch : {};
-  if (type === 'docker') {
-    espPreviewDockerOverrides[name] = { ...(espPreviewDockerOverrides[name] || {}), ...patch };
-    return;
-  }
-  if (type === 'vms') {
-    espPreviewVmOverrides[name] = { ...(espPreviewVmOverrides[name] || {}), ...patch };
-  }
-}
-function refreshEspPreviewActiveModal() {
-  if (!espPreviewActiveModal) return;
-  if (espPreviewActiveModal.type === 'docker') {
-    const item = espPreviewDockerItems.find((row) => row && row.name === espPreviewActiveModal.name);
-    if (!item) return;
-    metricText('espDockerModalName', item.name);
-    const status = document.getElementById('espDockerModalStatus');
-    const detail = document.getElementById('espDockerModalDetail');
-    if (status) {
-      const stateKey = dockerStateKeyFromRaw(item.state);
-      status.className = `esp-state-pill ${stateKey}`;
-      status.textContent = dockerStateLabelFromRaw(item.state);
-    }
-    if (detail) detail.textContent = `Latest state: ${dockerStateLabelFromRaw(item.state)}`;
-    return;
-  }
-  if (espPreviewActiveModal.type === 'vms') {
-    const item = espPreviewVmItems.find((row) => row && row.name === espPreviewActiveModal.name);
-    if (!item) return;
-    metricText('espVmsModalName', item.name);
-    const status = document.getElementById('espVmsModalStatus');
-    const detail = document.getElementById('espVmsModalDetail');
-    if (status) {
-      status.className = `esp-state-pill ${escapeHtml(String(item.stateKey || 'other'))}`;
-      status.textContent = String(item.stateLabel || 'Unknown');
-    }
-    if (detail) {
-      const vcpus = Number(item.vcpus || 0);
-      const memMiB = Number(item.memMiB || 0);
-      detail.textContent = (vcpus || memMiB)
-        ? `${item.stateLabel || 'Unknown'} • ${vcpus || 0} vCPU • ${memMiB || 0} MiB`
-        : `Latest state: ${item.stateLabel || 'Unknown'}`;
-    }
-  }
-}
-function openEspPreviewModal(type, index) {
-  const items = type === 'docker' ? espPreviewDockerItems : espPreviewVmItems;
-  const item = Array.isArray(items) ? items[index] : null;
-  if (!item) return;
-  closeEspPreviewModal();
-  const screen = document.getElementById('espPreviewScreen');
-  const modal = document.getElementById(type === 'docker' ? 'espDockerModal' : 'espVmsModal');
-  espPreviewActiveModal = { type, name: item.name };
-  if (modal) modal.hidden = false;
-  if (screen) screen.classList.add('modal-open');
-  refreshEspPreviewActiveModal();
-}
-function navigateEspPreview(direction) {
-  if (espPreviewActiveModal) return;
-  const nav = getEspPreviewMeta(currentEspPreviewPage, lastStatusPayload).nav || {};
-  const next = nav && nav[direction];
-  if (next) setEspPreviewPage(next);
-}
-function setEspPreviewPage(page) {
-  const order = previewPageOrder(lastStatusPayload);
-  const next = order.includes(page) ? page : 'home';
-  currentEspPreviewPage = next;
-  document.querySelectorAll('[data-esp-page]').forEach((btn)=> {
-    btn.classList.toggle('active', btn.getAttribute('data-esp-page') === next);
-  });
-  const screen = document.getElementById('espPreviewScreen');
-  if (screen) screen.classList.toggle('home-mode', next === 'home');
-  previewPageOrder(lastStatusPayload).forEach((pageId) => {
-    const meta = getEspPreviewMeta(pageId, lastStatusPayload);
-    const el = document.getElementById(String(meta.dom_id || ''));
-    if (el) el.classList.toggle('active', pageId === next);
-  });
-  closeEspPreviewModal();
-  refreshEspPreviewChrome();
-  try { localStorage.setItem(ESP_PREVIEW_PAGE_KEY, next); } catch (_) {}
-}
-function initEspPreview() {
-  const tabsBox = document.getElementById('espPreviewTabs');
-  if (tabsBox) {
-    tabsBox.addEventListener('click', (ev) => {
-      const btn = ev.target.closest('[data-esp-page]');
-      if (!btn) return;
-      setEspPreviewPage(btn.getAttribute('data-esp-page') || 'home');
-    });
-  }
-  const homeButtonsBox = document.getElementById('espHomeNavButtons');
-  if (homeButtonsBox) {
-    let homeHoldTimer = null;
-    let homeHoldOpen = false;
-    const clearHomeHold = () => {
-      if (homeHoldTimer !== null) {
-        clearTimeout(homeHoldTimer);
-        homeHoldTimer = null;
-      }
-    };
-    homeButtonsBox.addEventListener('click', (ev) => {
-      const el = ev.target.closest('[data-esp-nav]');
-      if (!el) return;
-      if (homeHoldOpen) {
-        homeHoldOpen = false;
-        return;
-      }
-      ev.preventDefault();
-      ev.stopPropagation();
-      setEspPreviewPage(el.getAttribute('data-esp-nav') || 'home');
-    });
-    homeButtonsBox.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0) return;
-      const el = ev.target.closest('[data-esp-long-nav]');
-      clearHomeHold();
-      homeHoldOpen = false;
-      if (!el) return;
-      homeHoldTimer = window.setTimeout(() => {
-        homeHoldOpen = true;
-        setEspPreviewPage(el.getAttribute('data-esp-long-nav') || 'home');
-        clearHomeHold();
-      }, ESP_PREVIEW_LONG_PRESS_MS);
-    });
-    ['pointerup', 'pointercancel', 'pointerleave'].forEach((eventName) => {
-      homeButtonsBox.addEventListener(eventName, clearHomeHold);
-    });
-  }
-  const screen = document.getElementById('espPreviewScreen');
-  const top = document.getElementById('espPreviewTop');
-  if (top) {
-    let holdTimer = null;
-    const clearHold = () => {
-      if (holdTimer !== null) {
-        clearTimeout(holdTimer);
-        holdTimer = null;
-      }
-    };
-    top.addEventListener('pointerdown', () => {
-      clearHold();
-      if (currentEspPreviewPage === 'home') return;
-      holdTimer = window.setTimeout(() => {
-        setEspPreviewPage('home');
-        clearHold();
-      }, 500);
-    });
-    ['pointerup', 'pointercancel', 'pointerleave'].forEach((eventName) => top.addEventListener(eventName, clearHold));
-  }
-  if (screen) {
-    let wheelLockUntil = 0;
-    let gestureStart = null;
-    let rowHoldTimer = null;
-    let rowHoldTarget = null;
-    let rowHoldOpen = false;
-    let rowHoldStartX = 0;
-    let rowHoldStartY = 0;
-    const clearRowHold = () => {
-      if (rowHoldTimer !== null) {
-        clearTimeout(rowHoldTimer);
-        rowHoldTimer = null;
-      }
-      if (rowHoldTarget) rowHoldTarget.classList.remove('is-pressing');
-      rowHoldTarget = null;
-      rowHoldOpen = false;
-    };
-    screen.addEventListener('wheel', (ev) => {
-      const now = Date.now();
-      if (now < wheelLockUntil || espPreviewActiveModal) return;
-      if (ev.target.closest('.esp-workload-list')) return;
-      const dx = Number(ev.deltaX || 0);
-      const dy = Number(ev.deltaY || 0);
-      if (Math.max(Math.abs(dx), Math.abs(dy)) < 18) return;
-      ev.preventDefault();
-      wheelLockUntil = now + 180;
-      if (Math.abs(dx) > Math.abs(dy)) navigateEspPreview(dx > 0 ? 'left' : 'right');
-      else navigateEspPreview(dy > 0 ? 'up' : 'down');
-    }, { passive: false });
-    screen.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape') {
-        closeEspPreviewModal();
-        return;
-      }
-      if (ev.key === 'ArrowRight') { ev.preventDefault(); navigateEspPreview('right'); }
-      else if (ev.key === 'ArrowLeft') { ev.preventDefault(); navigateEspPreview('left'); }
-      else if (ev.key === 'ArrowUp') { ev.preventDefault(); navigateEspPreview('up'); }
-      else if (ev.key === 'ArrowDown') { ev.preventDefault(); navigateEspPreview('down'); }
-    });
-    screen.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0) return;
-      const row = ev.target.closest('[data-esp-modal-row]');
-      const inList = ev.target.closest('.esp-workload-list');
-      clearRowHold();
-      gestureStart = null;
-      if (row && !espPreviewActiveModal) {
-        rowHoldTarget = row;
-        rowHoldStartX = ev.clientX;
-        rowHoldStartY = ev.clientY;
-        rowHoldTarget.classList.add('is-pressing');
-        rowHoldTimer = window.setTimeout(() => {
-          rowHoldOpen = true;
-          openEspPreviewModal(row.dataset.espModalRow, Number(row.dataset.espIndex || -1));
-        }, ESP_PREVIEW_LONG_PRESS_MS);
-      }
-      if (!inList && !espPreviewActiveModal && currentEspPreviewPage !== 'home') {
-        gestureStart = { x: ev.clientX, y: ev.clientY, pointerId: ev.pointerId };
-      }
-    });
-    screen.addEventListener('pointermove', (ev) => {
-      if (rowHoldTarget) {
-        const dx = Math.abs(ev.clientX - rowHoldStartX);
-        const dy = Math.abs(ev.clientY - rowHoldStartY);
-        if (dx > 6 || dy > 6) clearRowHold();
-      }
-    });
-    screen.addEventListener('pointerup', (ev) => {
-      const start = gestureStart;
-      const modalWasOpened = rowHoldOpen;
-      clearRowHold();
-      gestureStart = null;
-      if (modalWasOpened || espPreviewActiveModal || !start || start.pointerId !== ev.pointerId) return;
-      const dx = ev.clientX - start.x;
-      const dy = ev.clientY - start.y;
-      if (Math.max(Math.abs(dx), Math.abs(dy)) < ESP_PREVIEW_SWIPE_THRESHOLD) return;
-      if (Math.abs(dx) > Math.abs(dy)) navigateEspPreview(dx < 0 ? 'left' : 'right');
-      else navigateEspPreview(dy < 0 ? 'up' : 'down');
-    });
-    ['pointercancel', 'pointerleave'].forEach((eventName) => screen.addEventListener(eventName, () => {
-      clearRowHold();
-      gestureStart = null;
-    }));
-    screen.addEventListener('contextmenu', (ev) => {
-      if (ev.target.closest('[data-esp-modal-row]')) ev.preventDefault();
-    });
-    screen.addEventListener('click', (ev) => {
-      const closeBtn = ev.target.closest('[data-esp-modal-close]');
-      if (closeBtn) {
-        ev.preventDefault();
-        closeEspPreviewModal();
-        return;
-      }
-      const previewAction = ev.target.closest('[data-esp-preview-command]');
-      if (previewAction && espPreviewActiveModal) {
-        const commandId = String(previewAction.getAttribute('data-esp-preview-command') || '').trim();
-        const group = previewActionGroup(lastStatusPayload || {}, espPreviewActiveModal.type);
-        const action = Array.isArray(group && group.actions)
-          ? group.actions.find((row) => String(row && row.command_id || '').trim() === commandId)
-          : null;
-        if (!action) return;
-        if (action.destructive && action.confirmation_text) {
-          if (!window.confirm(String(action.confirmation_text))) return;
-        }
-        applyPreviewCommandOverride(espPreviewActiveModal.type, espPreviewActiveModal.name, action);
-        closeEspPreviewModal();
-        if (lastStatusPayload) updateEspPreview(lastStatusPayload);
-        return;
-      }
-    });
-  }
-  let saved = 'home';
-  try {
-    const v = localStorage.getItem(ESP_PREVIEW_PAGE_KEY) || localStorage.getItem(ESP_PREVIEW_PAGE_KEY_LEGACY);
-    if (v) saved = v;
-  } catch (_) {}
-  setEspPreviewPage(saved);
-}
 let layoutSyncQueued = false;
-function syncEspPreviewScale() {
-  const viewport = document.getElementById('espPreviewViewport');
-  if (!viewport) return;
-  const width = viewport.clientWidth || viewport.getBoundingClientRect().width || 0;
-  if (!Number.isFinite(width) || width <= 0) return;
-  const scale = Math.min(1, width / 456);
-  viewport.style.setProperty('--esp-scale', scale.toFixed(4));
-}
 function syncStickyOffsets() {
   const root = document.documentElement;
   const topbar = document.querySelector('.topbar');
@@ -942,7 +543,6 @@ function syncStickyOffsets() {
 }
 function syncResponsiveLayout() {
   syncStickyOffsets();
-  syncEspPreviewScale();
 }
 function requestLayoutSync() {
   if (layoutSyncQueued) return;
@@ -971,267 +571,174 @@ function sparklineSvg(values, color) {
 }
 function setSpark(id, values, color) { const el = document.getElementById(id); if (el) el.innerHTML = sparklineSvg(values, color); }
 function historyOf(s, key) { return (s && s.metric_history && Array.isArray(s.metric_history[key])) ? s.metric_history[key] : []; }
-function parseDockerCompact(v) {
-  const raw = String(v||'').trim(); if (!raw) return [];
-  const items = raw.split(';').map((x)=>x.trim()).filter(Boolean).map((item)=>{ const parts = item.split('|'); const name = parts[0] || ''; const state = parts.length > 1 ? parts[1] : '--'; return {name:String(name), state:String(state)}; }).filter((x)=>x.name);
-  const rank = (state) => {
-    const s = String(state || '').toLowerCase();
-    return (s.includes('up') || s.includes('running') || s.includes('healthy')) ? 0 : 1;
-  };
-  items.sort((a, b) => rank(a.state) - rank(b.state) || a.name.localeCompare(b.name));
-  return items;
-}
-function parseVmCompact(v) {
-  const raw = String(v || '').trim();
-  if (!raw || raw === '-') return [];
-  const items = raw.split(';').map((x)=>x.trim()).filter(Boolean).map((item) => {
-    const parts = item.split('|');
-    const stateKey = String(parts[1] || 'other').trim().toLowerCase() || 'other';
-    return {
-      name: String(parts[0] || ''),
-      stateKey,
-      vcpus: Number(parts[2] || 0) || 0,
-      memMiB: Number(parts[3] || 0) || 0,
-      stateLabel: String(parts[4] || parts[1] || 'Unknown'),
-    };
-  }).filter((x) => x.name);
-  const rank = { running: 0, paused: 1, stopped: 2, other: 3 };
-  items.sort((a, b) => (rank[a.stateKey] ?? 4) - (rank[b.stateKey] ?? 4) || a.name.localeCompare(b.name));
-  return items;
-}
-function parseActivityCompact(v) {
-  const raw = String(v || '').trim();
-  if (!raw || raw === '-') return [];
-  return raw.split(';').map((item) => item.trim()).filter(Boolean).map((item) => {
-    const parts = item.split('|');
-    return {
-      name: String(parts[0] || '').trim(),
-      message: String(parts[1] || '').trim(),
-      age: String(parts[2] || '').trim(),
-      source: String(parts[3] || '').trim(),
-      tail: String(parts[4] || '').trim(),
-    };
-  }).filter((row) => row.name || row.message || row.age || row.source || row.tail).slice(0, 5);
-}
-function buildActivityItemsFromStatus(s) {
-  const payloads = monitorDetailPayloads(s);
-  const payload = (payloads && typeof payloads.activity === 'object') ? payloads.activity : null;
-  if (payload && Array.isArray(payload.items)) return payload.items.slice(0, 5);
-  const m = (s && s.last_metrics && typeof s.last_metrics === 'object') ? s.last_metrics : {};
-  return parseActivityCompact(m.ACTIVITY);
-}
-function renderEspActivityRows(items, s) {
-  const empty = document.getElementById('espActivityEmpty');
-  const list = document.getElementById('espActivityRows');
-  if (!empty || !list) return;
-  const payloads = monitorDetailPayloads(s);
-  const payload = (payloads && typeof payloads.activity === 'object') ? payloads.activity : {};
-  const rows = Array.isArray(items) ? items.slice(0, 5) : [];
-  list.innerHTML = '';
-  if (payload.enabled === false) {
-    empty.textContent = 'Recent activity polling is disabled.';
-    empty.hidden = false;
-    return;
-  }
-  if (payload.token_present === false) {
-    empty.textContent = 'Supervisor token is not available to the app.';
-    empty.hidden = false;
-    return;
-  }
-  if (!rows.length && payload.api_ok === false) {
-    empty.textContent = 'Home Assistant logbook API is unavailable.';
-    empty.hidden = false;
-    return;
-  }
-  if (!rows.length) {
-    empty.textContent = String(payload.hint || 'No recent activity in the current lookback window.');
-    empty.hidden = false;
-    return;
-  }
-  list.innerHTML = rows.map((row) => {
-    const source = String(row && row.source || '').trim();
-    const tail = String(row && row.tail || '').trim();
-    const message = String(row && row.message || '').trim();
-    const detail = [tail, message].filter(Boolean).join(' • ') || 'updated';
-    const age = String(row && row.age || '').trim();
-    return `<div class="esp-activity-row">
-      <div class="esp-activity-top">
-        <div class="esp-activity-name">${escapeHtml(row.name || 'Activity')}</div>
-        ${source ? `<div class="esp-activity-source">${escapeHtml(source)}</div>` : ''}
-      </div>
-      <div class="esp-activity-bottom">
-        <div class="esp-activity-detail">${escapeHtml(detail)}</div>
-        <div class="esp-activity-age">${escapeHtml(age)}</div>
-      </div>
-    </div>`;
-  }).join('');
-  empty.hidden = true;
-}
-function applyDockerPreviewOverrides(items) {
-  return (Array.isArray(items) ? items : []).map((item) => {
-    const override = espPreviewDockerOverrides[item.name];
-    if (!override) return { ...item };
-    return { ...item, state: override.state };
-  });
-}
-function applyVmPreviewOverrides(items) {
-  return (Array.isArray(items) ? items : []).map((item) => {
-    const override = espPreviewVmOverrides[item.name];
-    if (!override) return { ...item };
-    return {
-      ...item,
-      stateKey: override.stateKey || item.stateKey,
-      stateLabel: override.stateLabel || item.stateLabel,
-    };
-  });
-}
-function renderEspDockerRows(items, stateMode) {
-  const list = document.getElementById('espDockerRows');
-  const empty = document.getElementById('espDockerEmpty');
-  if (!list || !empty) return;
-  const mode = previewUiMode(lastStatusPayload);
-  const pageMeta = getEspPreviewMeta('docker', lastStatusPayload);
-  const rows = (Array.isArray(items) ? items : []).slice(0, 10);
-  if (!rows.length) {
-    list.innerHTML = '';
-    const title = empty.querySelector('.esp-workload-empty-title');
-    const subtitle = empty.querySelector('.esp-workload-empty-subtitle');
-    const token = workloadMetricFlag(lastStatusPayload && lastStatusPayload.last_metrics, 'HATOKEN');
-    const api = workloadMetricFlag(lastStatusPayload && lastStatusPayload.last_metrics, 'HADOCKAPI');
-    if (mode === 'homeassistant' && token === 0) {
-      if (title) title.textContent = String(pageMeta.token_missing_title || 'Token Missing');
-      if (subtitle) subtitle.textContent = String(pageMeta.token_missing_subtitle || 'Supervisor token is not available to the app');
-    } else if (mode === 'homeassistant' && api === 0) {
-      if (title) title.textContent = String(pageMeta.api_error_title || 'Add-on API Error');
-      if (subtitle) subtitle.textContent = String(pageMeta.api_error_subtitle || 'Check app logs for Supervisor API errors');
-    } else {
-      if (title) title.textContent = String(pageMeta.empty_title || 'No Docker Data');
-      if (subtitle) subtitle.textContent = String(pageMeta.empty_subtitle || 'No containers in the latest payload');
-    }
-    empty.hidden = false;
-    return;
-  }
-  empty.hidden = true;
-  const iconClass = String(pageMeta.home_button_icon_class || pageMeta.tab_icon_class || 'mdi-docker');
-  list.innerHTML = rows.map((item, index) => {
-    return `<button class="esp-workload-row" type="button" data-esp-modal-row="docker" data-esp-index="${index}">
-      <span class="mdi ${escapeHtml(iconClass)}" aria-hidden="true"></span>
-      <span class="esp-workload-row-name">${escapeHtml(item.name)}</span>
-    </button>`;
-  }).join('');
-}
-function renderEspVmRows(items, stateMode) {
-  const list = document.getElementById('espVmsRows');
-  const empty = document.getElementById('espVmsEmpty');
-  if (!list || !empty) return;
-  const mode = previewUiMode(lastStatusPayload);
-  const pageMeta = getEspPreviewMeta('vms', lastStatusPayload);
-  const rows = (Array.isArray(items) ? items : []).slice(0, 10);
-  if (!rows.length) {
-    list.innerHTML = '';
-    const title = empty.querySelector('.esp-workload-empty-title');
-    const subtitle = empty.querySelector('.esp-workload-empty-subtitle');
-    const token = workloadMetricFlag(lastStatusPayload && lastStatusPayload.last_metrics, 'HATOKEN');
-    const api = workloadMetricFlag(lastStatusPayload && lastStatusPayload.last_metrics, 'HAVMSAPI');
-    if (mode === 'homeassistant' && token === 0) {
-      if (title) title.textContent = String(pageMeta.token_missing_title || 'Token Missing');
-      if (subtitle) subtitle.textContent = String(pageMeta.token_missing_subtitle || 'Supervisor token is not available to the app');
-    } else if (mode === 'homeassistant' && api === 0) {
-      if (title) title.textContent = String(pageMeta.api_error_title || 'Integration API Error');
-      if (subtitle) subtitle.textContent = String(pageMeta.api_error_subtitle || 'Check app logs for Core WebSocket errors');
-    } else {
-      if (title) title.textContent = String(pageMeta.empty_title || 'No VM Data');
-      if (subtitle) subtitle.textContent = String(pageMeta.empty_subtitle || 'No virtual machines in the latest payload');
-    }
-    empty.hidden = false;
-    return;
-  }
-  empty.hidden = true;
-  const iconClass = String(pageMeta.home_button_icon_class || pageMeta.tab_icon_class || 'mdi-monitor-multiple');
-  list.innerHTML = rows.map((item, index) => `<button class="esp-workload-row" type="button" data-esp-modal-row="vms" data-esp-index="${index}">
-      <span class="mdi ${escapeHtml(iconClass)}" aria-hidden="true"></span>
-      <span class="esp-workload-row-name">${escapeHtml(item.name)}</span>
-    </button>`).join('');
-}
 function monitorDetailPayloads(s) {
   return (s && s.monitor_detail_payloads && typeof s.monitor_detail_payloads === 'object') ? s.monitor_detail_payloads : {};
 }
-function renderStatusListDetail(payload, detailId) {
-  const prev = document.getElementById(`${detailId}PreviewList`);
+function statusListRowHtml(it) {
+  const name = escapeHtml(String(it && it.name || '--'));
+  const stateText = escapeHtml(String(it && it.state_text || '--'));
+  const stateClass = escapeHtml(String(it && it.state_class || 'other'));
+  return `<li><span>${name}</span><span class="docker-pill ${stateClass}">${stateText}</span></li>`;
+}
+function renderSplitList(primaryEl, allEl, items, rowHtml, primaryCount) {
+  const rows = Array.isArray(items) ? items : [];
+  const limit = Number.isFinite(Number(primaryCount)) ? Math.max(0, Number(primaryCount)) : 5;
+  const primaryRows = rows.slice(0, limit);
+  const remainingRows = rows.slice(limit);
+  primaryEl.innerHTML = primaryRows.map(rowHtml).join('');
+  allEl.innerHTML = remainingRows.map(rowHtml).join('');
+  const details = allEl.closest('details');
+  if (details) {
+    details.hidden = remainingRows.length === 0;
+    if (remainingRows.length === 0) details.open = false;
+  }
+}
+function workloadDetailSummaryView(detailId, metrics, workloadMode) {
+  const m = (metrics && typeof metrics === 'object') ? metrics : {};
+  if (detailId === 'docker_list') {
+    return workloadMode === 'homeassistant'
+      ? { valueText: `${m.DOCKRUN ?? '--'} / ${m.DOCKSTOP ?? '--'} / ${m.DOCKUNH ?? '--'}`, subText: 'Started / Stopped / Issue' }
+      : { valueText: `${m.DOCKRUN ?? '--'} / ${m.DOCKSTOP ?? '--'} / ${m.DOCKUNH ?? '--'}`, subText: 'Run / Stop / Unhealthy' };
+  }
+  if (detailId === 'vm_list') {
+    return workloadMode === 'homeassistant'
+      ? { valueText: `${m.VMSRUN ?? '--'}`, subText: 'Loaded integrations' }
+      : { valueText: `${m.VMSRUN ?? '--'} / ${m.VMSPAUSE ?? '--'} / ${m.VMSSTOP ?? '--'} / ${m.VMSOTHER ?? '--'}`, subText: 'Run / Pause / Stop / Other' };
+  }
+  return null;
+}
+function renderStatusListDetail(payload, detailId, metrics, workloadMode) {
+  const prev = document.getElementById(`${detailId}PrimaryList`);
   const all = document.getElementById(`${detailId}AllList`);
   const hint = document.getElementById(`${detailId}MoreHint`);
   if (!prev || !all || !hint) return;
   const items = Array.isArray(payload && payload.items) ? payload.items : [];
-  const rowHtml = (it) => {
-    const name = escapeHtml(String(it && it.name || '--'));
-    const stateText = escapeHtml(String(it && it.state_text || '--'));
-    const stateClass = escapeHtml(String(it && it.state_class || 'other'));
-    return `<li><span>${name}</span><span class="docker-pill ${stateClass}">${stateText}</span></li>`;
-  };
-  prev.innerHTML = items.slice(0, 5).map(rowHtml).join('');
-  all.innerHTML = items.map(rowHtml).join('');
-  hint.textContent = String(payload && payload.hint || 'Waiting for data...');
+  renderSplitList(prev, all, items, statusListRowHtml, 5);
+  const summary = workloadDetailSummaryView(detailId, metrics, workloadMode);
+  const hintText = escapeHtml(String(payload && payload.hint || 'Waiting...'));
+  if (summary) {
+    hint.innerHTML = `<span class="workload-inline-summary"><span class="workload-inline-value">${escapeHtml(summary.valueText)}</span><span>${escapeHtml(summary.subText)}</span></span><span class="workload-inline-hint">${hintText}</span>`;
+  } else {
+    hint.textContent = String(payload && payload.hint || 'Waiting...');
+  }
+  const summaryBox = document.getElementById(`${detailId}Summary`);
+  const summaryValue = document.getElementById(`${detailId}SummaryValue`);
+  const summarySub = document.getElementById(`${detailId}SummarySub`);
+  if (summaryBox && summaryValue && summarySub) {
+    if (summary) {
+      summaryBox.hidden = false;
+      summaryValue.textContent = summary.valueText;
+      summarySub.textContent = summary.subText;
+    } else {
+      summaryBox.hidden = true;
+    }
+  }
 }
-function renderActivityListDetail(payload, detailId) {
-  const prev = document.getElementById(`${detailId}PreviewList`);
-  const all = document.getElementById(`${detailId}AllList`);
-  const hint = document.getElementById(`${detailId}MoreHint`);
-  const empty = document.getElementById(`${detailId}Empty`);
-  if (!prev || !all || !hint || !empty) return;
-  const items = Array.isArray(payload && payload.items) ? payload.items : [];
-  const rowHtml = (row) => {
-    const name = escapeHtml(String(row && row.name || 'Activity'));
-    const message = escapeHtml(String(row && row.message || 'updated'));
-    const metaBits = [];
-    const source = String(row && row.source || '').trim();
-    const tail = String(row && row.tail || '').trim();
-    const age = String(row && row.age || '').trim();
-    if (source) metaBits.push(source);
-    if (tail) metaBits.push(tail);
-    if (age) metaBits.push(age);
-    return `<li class="activity-item">
-      <div class="activity-head">
-        <div class="activity-name">${name}</div>
-        <div class="activity-time">${escapeHtml(age || '--')}</div>
-      </div>
-      <div class="activity-message">${message}</div>
-      <div class="activity-meta">${escapeHtml(metaBits.join(' • '))}</div>
-    </li>`;
-  };
-  prev.innerHTML = items.slice(0, 5).map(rowHtml).join('');
-  all.innerHTML = items.map(rowHtml).join('');
-  hint.textContent = String(payload && payload.hint || 'Waiting for recent activity...');
-  empty.textContent = String(payload && payload.hint || 'Waiting for recent activity...');
-  empty.hidden = items.length > 0;
-}
-function updateMonitorDetailsFromMetadata(s) {
+function updateMonitorDetailsFromMetadata(s, workloadMode) {
   const payloads = monitorDetailPayloads(s);
+  const metrics = (s && s.last_metrics && typeof s.last_metrics === 'object') ? s.last_metrics : {};
   monitorDetailSections(s).forEach((detail) => {
     const detailId = String(detail && detail.detail_id || '').trim();
     if (!detailId) return;
     const payload = payloads[detailId] || null;
-    if (String(detail && detail.render_kind || '') === 'activity_list') {
-      renderActivityListDetail(payload, detailId);
-      return;
-    }
-    renderStatusListDetail(payload, detailId);
+    renderStatusListDetail(payload, detailId, metrics, workloadMode);
   });
 }
 function setMonitorMode(mode) {
-  currentViewMode = (mode === 'monitor') ? 'monitor' : 'setup';
+  if (currentViewMode && currentViewMode !== mode) {
+    hideAllSecretInputs();
+  }
+  const firmwareAvailable = !!document.getElementById('firmwareView');
+  const pagesAvailable = !!document.getElementById('pagesView');
+  currentViewMode = (mode === 'monitor' || mode === 'logs' || (mode === 'pages' && pagesAvailable) || (mode === 'firmware' && firmwareAvailable)) ? mode : 'setup';
+  document.body.classList.toggle('view-firmware', currentViewMode === 'firmware');
   document.body.classList.toggle('view-monitor', currentViewMode === 'monitor');
+  document.body.classList.toggle('view-logs', currentViewMode === 'logs');
+  document.body.classList.toggle('view-pages', currentViewMode === 'pages');
   try { localStorage.setItem(VIEW_MODE_KEY, currentViewMode); } catch (_) {}
-  const b1 = document.getElementById('viewSetupBtn'); const b2 = document.getElementById('viewMonitorBtn');
+  const b1 = document.getElementById('viewSetupBtn');
+  const bf = document.getElementById('viewFirmwareBtn');
+  const b2 = document.getElementById('viewMonitorBtn');
+  const b3 = document.getElementById('viewLogsBtn');
+  const bp = document.getElementById('viewPagesBtn');
+  if (bp) bp.classList.toggle('active', currentViewMode === 'pages');
   if (b1) b1.classList.toggle('active', currentViewMode === 'setup');
+  if (bf) bf.classList.toggle('active', currentViewMode === 'firmware');
   if (b2) b2.classList.toggle('active', currentViewMode === 'monitor');
+  if (b3) b3.classList.toggle('active', currentViewMode === 'logs');
   requestLayoutSync();
 }
 function initViewMode() {
   try {
     const saved = localStorage.getItem(VIEW_MODE_KEY) || localStorage.getItem(VIEW_MODE_KEY_LEGACY);
-    if (saved === 'monitor') setMonitorMode('monitor');
+    if (saved === 'firmware' || saved === 'monitor' || saved === 'logs' || saved === 'pages') setMonitorMode(saved);
     else setMonitorMode('setup');
   } catch (_) { setMonitorMode('setup'); }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hideAllSecretInputs();
+});
+window.addEventListener('pagehide', () => {
+  hideAllSecretInputs();
+});
+function applyThemeMode(mode) {
+  const root = document.documentElement;
+  const target = (mode === 'light' || mode === 'dark') ? mode : 'auto';
+  let effective = target;
+  if (target === 'auto') {
+    root.removeAttribute('data-theme');
+    try {
+      effective = (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+        ? 'dark'
+        : 'light';
+    } catch (_) {
+      effective = 'light';
+    }
+  } else {
+    root.setAttribute('data-theme', target);
+  }
+  root.setAttribute('data-theme-effective', effective === 'dark' ? 'dark' : 'light');
+  const buttons = Array.from(document.querySelectorAll('[data-theme-mode]'));
+  buttons.forEach((btn) => {
+    btn.classList.toggle('active', String(btn.getAttribute('data-theme-mode') || '') === target);
+  });
+}
+function initThemeMode() {
+  const buttons = Array.from(document.querySelectorAll('[data-theme-mode]'));
+  if (!buttons.length) return;
+  let saved = 'auto';
+  try {
+    saved = localStorage.getItem(THEME_MODE_KEY) || localStorage.getItem(THEME_MODE_KEY_LEGACY) || 'auto';
+  } catch (_) {
+    saved = 'auto';
+  }
+  applyThemeMode(saved);
+  buttons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = String(btn.getAttribute('data-theme-mode') || 'auto');
+      try { localStorage.setItem(THEME_MODE_KEY, next); } catch (_) {}
+      applyThemeMode(next);
+    });
+  });
+  if (typeof window.matchMedia === 'function') {
+    try {
+      themeModeMediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+      const syncAutoTheme = () => {
+        let current = 'auto';
+        try {
+          current = localStorage.getItem(THEME_MODE_KEY) || localStorage.getItem(THEME_MODE_KEY_LEGACY) || 'auto';
+        } catch (_) {
+          current = 'auto';
+        }
+        if (current === 'auto') applyThemeMode('auto');
+      };
+      if (typeof themeModeMediaQuery.addEventListener === 'function') {
+        themeModeMediaQuery.addEventListener('change', syncAutoTheme);
+      } else if (typeof themeModeMediaQuery.addListener === 'function') {
+        themeModeMediaQuery.addListener(syncAutoTheme);
+      }
+    } catch (_) {}
+  }
 }
 function integrationLabel(id) {
   const key = String(id || '').trim().toLowerCase();
@@ -1268,15 +775,29 @@ function monitorDashboardCardHtml(card) {
     ${sparkSvg}
   </div>`;
 }
+function monitorDashboardCardAvailable(card, metrics) {
+  const cardId = String(card && card.card_id || '').trim();
+  const m = (metrics && typeof metrics === 'object') ? metrics : {};
+  if (cardId === 'TEMP') return String(m.TEMPAV || '').trim() === '1';
+  if (cardId === 'DISK') return String(m.DISKTAV || '').trim() === '1';
+  return true;
+}
+function visibleMonitorDashboardGroups(s) {
+  const metrics = (s && s.last_metrics && typeof s.last_metrics === 'object') ? s.last_metrics : {};
+  return monitorDashboardGroups(s).map((group) => {
+    const cards = Array.isArray(group && group.cards) ? group.cards : [];
+    return { ...group, cards: cards.filter((card) => monitorDashboardCardAvailable(card, metrics)) };
+  }).filter((group) => Array.isArray(group.cards) && group.cards.length);
+}
 function renderMonitorDashboardSections(s) {
   const box = document.getElementById('monitorDashboardSections');
   if (!box) return;
-  const groups = monitorDashboardGroups(s);
+  const groups = visibleMonitorDashboardGroups(s);
   const signature = JSON.stringify(groups);
   if (signature === lastMonitorDashboardSignature) return;
   lastMonitorDashboardSignature = signature;
   if (!groups.length) {
-    box.innerHTML = '<div class="monitor-note">Waiting for monitor dashboard metadata...</div>';
+    box.innerHTML = '<div class="monitor-note">Loading dashboard...</div>';
     return;
   }
   box.innerHTML = groups.map((group) => {
@@ -1290,156 +811,46 @@ function renderMonitorDashboardSections(s) {
     </section>`;
   }).join('');
 }
-function renderMonitorDetailSections(s) {
-  const box = document.getElementById('monitorDetailSections');
-  if (!box) return;
-  const details = monitorDetailSections(s);
-  const signature = JSON.stringify(details);
-  if (signature === lastMonitorDetailSignature) return;
-  lastMonitorDetailSignature = signature;
-  if (!details.length) {
-    box.innerHTML = '<div class="monitor-note">Waiting for workload detail metadata...</div>';
-    return;
+function renderMonitorDetailSectionsHtml(details) {
+  const rows = Array.isArray(details) ? details : [];
+  if (!rows.length) {
+    return '<div class="monitor-note">Loading workloads...</div>';
   }
-  box.innerHTML = details.map((detail) => {
+  return rows.map((detail) => {
     const detailId = escapeHtml(String(detail && detail.detail_id || 'detail'));
     const title = escapeHtml(String(detail && detail.title || 'Details'));
+    const iconClass = escapeHtml(String(detail && detail.icon_class || 'mdi-apps'));
     const spanClass = escapeHtml(String(detail && detail.span_class || 'span6'));
     const waitingText = escapeHtml(String(detail && detail.waiting_text || 'Waiting for data...'));
     const showAllText = escapeHtml(String(detail && detail.show_all_text || 'Show all'));
-    const renderKind = String(detail && detail.render_kind || 'status_list');
-    const body = renderKind === 'activity_list'
-      ? `<div class="mcard">
-          <div class="metric-sub" id="${detailId}MoreHint">${waitingText}</div>
-          <div class="activity-empty" id="${detailId}Empty">${waitingText}</div>
-          <ul class="activity-list" id="${detailId}PreviewList"></ul>
-          <details><summary class="monitor-note">${showAllText}</summary><ul class="activity-list" id="${detailId}AllList"></ul></details>
-        </div>`
-      : `<div class="mcard">
-          <div class="metric-sub" id="${detailId}MoreHint">${waitingText}</div>
-          <ul class="docker-list" id="${detailId}PreviewList"></ul>
-          <details><summary class="monitor-note">${showAllText}</summary><ul class="docker-list" id="${detailId}AllList"></ul></details>
-        </div>`;
+    const body = `<div class="mcard">
+            <div class="metric-sub" id="${detailId}MoreHint">${waitingText}</div>
+            <ul class="docker-list" id="${detailId}PrimaryList"></ul>
+            <details><summary class="monitor-note">${showAllText}</summary><ul class="docker-list" id="${detailId}AllList"></ul></details>
+          </div>`;
     return `<section class="mgroup ${spanClass}">
-      <h3><span class="gicon" aria-hidden="true"><span class="mdi mdi-apps"></span></span>${title}</h3>
+      <h3><span class="gicon" aria-hidden="true"><span class="mdi ${iconClass}"></span></span>${title}</h3>
       <div class="mgroup-grid">${body}</div>
     </section>`;
   }).join('');
 }
-function integrationHealthClass(row) {
-  if (!row || row.enabled === false) return '';
-  if (row.available === false || row.last_error) return 'danger';
-  if (row.available === true) return 'ok';
-  return 'warn';
-}
-function integrationHealthText(row) {
-  if (!row) return 'Unknown';
-  if (row.enabled === false) return 'Disabled';
-  if (row.available === false) return 'Unavailable';
-  if (row.available === true) return 'Ready';
-  return 'Unknown';
-}
-function renderIntegrationOverview(s) {
-  const overview = (s && s.integration_overview && typeof s.integration_overview === 'object') ? s.integration_overview : {};
-  const cardsBox = document.getElementById('integrationDashboardCards');
-  const chipsBox = document.getElementById('integrationHealthChips');
-  const healthBox = document.getElementById('integrationHealthList');
-  const cmdBox = document.getElementById('commandRegistryList');
-  const cmdHint = document.getElementById('commandRegistryHint');
-  const dashboardCards = Array.isArray(overview.dashboard_cards) ? overview.dashboard_cards : [];
-  const healthChips = Array.isArray(overview.health_chips) ? overview.health_chips : [];
-  const healthRows = Array.isArray(overview.health_rows) ? overview.health_rows : [];
-  const commandGroups = Array.isArray(overview.command_groups) ? overview.command_groups : [];
-  if (cardsBox) {
-    if (!dashboardCards.length) {
-      cardsBox.innerHTML = '<div class="monitor-note">Waiting for integration metadata...</div>';
-    } else {
-      cardsBox.innerHTML = dashboardCards.map((card) => {
-        const icon = escapeHtml(String(card && card.icon_class || 'mdi-puzzle-outline'));
-        const label = escapeHtml(String(card && card.label || 'Integration'));
-        const sourceText = escapeHtml(String(card && card.source_text || 'Source: --'));
-        const commandsText = escapeHtml(String(card && card.commands_text || '--'));
-        const statusClass = escapeHtml(String(card && card.status_class || ''));
-        const statusText = escapeHtml(String(card && card.status_text || 'Unknown'));
-        return `<div class="integration-dashboard-card">
-          <div class="integration-dashboard-head">
-            <div class="integration-dashboard-title"><span class="mdi ${icon}" aria-hidden="true"></span>${label}</div>
-            <span class="status-pill ${statusClass}">${statusText}</span>
-          </div>
-          <div class="integration-dashboard-meta">${sourceText}</div>
-          <div class="integration-dashboard-meta">${commandsText}</div>
-        </div>`;
-      }).join('');
-    }
-  }
-  if (chipsBox) {
-    if (!healthChips.length) {
-      chipsBox.innerHTML = '';
-    } else {
-      chipsBox.innerHTML = healthChips.map((chip) => {
-        const statusClass = escapeHtml(String(chip && chip.status_class || ''));
-        const text = escapeHtml(String(chip && chip.text || ''));
-        return `<div class="status-pill ${statusClass}">${text}</div>`;
-      }).join('');
-    }
-  }
-  if (healthBox) {
-    if (!healthRows.length) {
-      healthBox.innerHTML = '<div class="monitor-note">Waiting for integration health...</div>';
-    } else {
-      healthBox.innerHTML = healthRows.map((row) => {
-        const statusClass = escapeHtml(String(row && row.status_class || ''));
-        const commandHtml = Array.isArray(row && row.commands) && row.commands.length
-          ? `<div class="integration-health-tags">${row.commands.map((cmd) => `<span>${escapeHtml(String(cmd))}</span>`).join('')}</div>`
-          : '';
-        const errorHtml = row && row.error_text
-          ? `<div class="integration-health-error">Last error: ${escapeHtml(String(row.error_text))}</div>`
-          : '';
-        return `<div class="integration-health-row">
-          <div class="integration-health-head">
-            <div class="integration-health-title">${escapeHtml(String(row && row.title || 'Integration'))}</div>
-            <span class="status-pill ${statusClass}">${escapeHtml(String(row && row.status_text || 'Unknown'))}</span>
-          </div>
-          <div class="integration-health-meta">${escapeHtml(String(row && row.source_text || 'Source: --'))}</div>
-          <div class="integration-health-meta">${escapeHtml(String(row && row.refresh_text || 'Refreshed --'))} • ${escapeHtml(String(row && row.success_text || 'Last success --'))}</div>
-          ${errorHtml}
-          ${commandHtml}
-        </div>`;
-      }).join('');
-    }
-  }
-
-  if (cmdHint) {
-    cmdHint.textContent = String(overview.command_hint || 'Waiting for command registry...');
-  }
-  if (cmdBox) {
-    if (!commandGroups.length) {
-      cmdBox.innerHTML = '<div class="monitor-note">Waiting for command registry...</div>';
-    } else {
-      cmdBox.innerHTML = commandGroups.map((group) => {
-        const ownerTitle = String(group && group.title || 'Commands');
-        const ownerIcon = group && group.icon_class ? `mdi ${escapeHtml(String(group.icon_class))}` : '';
-        const rowsHtml = (Array.isArray(group && group.rows) ? group.rows : []).map((entry) => {
-          const patterns = String(entry && entry.patterns_text || '--');
-          const destructive = entry && entry.destructive ? '<span class="command-registry-flag">destructive</span>' : '';
-          const label = String(entry && (entry.label || entry.command_id) || '--');
-          return `<div class="command-registry-row">
-            <div class="command-registry-title">${escapeHtml(label)} ${destructive}</div>
-            <div class="command-registry-meta">${escapeHtml(patterns)}</div>
-          </div>`;
-        }).join('');
-        return `<div class="command-registry-group">
-          <div class="command-registry-owner">${ownerIcon ? `<span class="${ownerIcon}" aria-hidden="true"></span>` : ''}${escapeHtml(ownerTitle)}</div>
-          ${rowsHtml}
-        </div>`;
-      }).join('');
-    }
-  }
+function renderMonitorDetailSections(s) {
+  const workloadBox = document.getElementById('monitorDetailSectionsWorkloads');
+  if (!workloadBox) return;
+  const details = monitorDetailSections(s);
+  const signature = JSON.stringify(details);
+  if (signature === lastMonitorDetailSignature) return;
+  lastMonitorDetailSignature = signature;
+  workloadBox.innerHTML = renderMonitorDetailSectionsHtml(details);
 }
 function metricNumber(metrics, key) {
   if (!metrics || !Object.prototype.hasOwnProperty.call(metrics, key) || metrics[key] === '') return null;
   const n = Number(metrics[key]);
   return Number.isFinite(n) ? n : null;
+}
+function metricValueText(metrics, key) {
+  if (!metrics || !key || !Object.prototype.hasOwnProperty.call(metrics, key) || metrics[key] === null || metrics[key] === undefined) return '';
+  return String(metrics[key] || '').trim();
 }
 function monitorCardSeverity(kind, values) {
   const primary = Number(values && values.primary);
@@ -1463,15 +874,6 @@ function monitorCardSeverity(kind, values) {
     case 'disk_usage':
       if (!Number.isFinite(primary)) return null;
       return primary >= 92 ? 'sev-danger' : primary >= 80 ? 'sev-warn' : 'sev-ok';
-    case 'gpu_util':
-      if (!Number.isFinite(primary)) return null;
-      return primary >= 95 ? 'sev-danger' : primary >= 80 ? 'sev-warn' : 'sev-ok';
-    case 'gpu_temp':
-      if (!Number.isFinite(primary)) return null;
-      return primary >= 85 ? 'sev-danger' : primary >= 75 ? 'sev-warn' : 'sev-ok';
-    case 'gpu_mem':
-      if (!Number.isFinite(primary)) return null;
-      return primary >= 90 ? 'sev-danger' : primary >= 75 ? 'sev-warn' : 'sev-ok';
     case 'docker_counts':
       return Number(values && values.tertiary || 0) > 0 ? 'sev-warn' : 'sev-ok';
     case 'always_ok':
@@ -1496,6 +898,14 @@ function monitorCardViewModel(card, metrics, workloadMode) {
   const subtextFallback = String(card && card.subtext || '');
   switch (String(card && card.render_kind || '')) {
     case 'percent_one_decimal':
+      if (String(card && card.card_id || '') === 'DISKPCT') {
+        const diskName = metricValueText(metrics, card.secondary_metric_key);
+        return {
+          valueText: primary !== null ? `${primary.toFixed(1)}%` : '--',
+          subText: primary !== null ? (diskName || subtextFallback || 'Disk') : 'Waiting for telemetry',
+          sev: monitorCardSeverity(card && card.severity_kind, values),
+        };
+      }
       return {
         valueText: primary !== null ? `${primary.toFixed(1)}%` : '--',
         subText: primary !== null ? subtextFallback : 'Waiting for telemetry',
@@ -1513,18 +923,35 @@ function monitorCardViewModel(card, metrics, workloadMode) {
         subText: primary !== null ? `${Math.round(primary)}s total` : 'Waiting for telemetry',
         sev: monitorCardSeverity(card && card.severity_kind, values),
       };
+    case 'text_metric':
+      return {
+        valueText: String((card && card.metric_key && Object.prototype.hasOwnProperty.call(metrics, card.metric_key)) ? metrics[card.metric_key] : '--'),
+        subText: subtextFallback,
+        sev: monitorCardSeverity(card && card.severity_kind, values),
+      };
     case 'pair_round':
+      if (String(card && card.card_id || '') === 'NET') {
+        return {
+          valueText: (primary !== null || secondary !== null) ? `${primary !== null ? fmtNetworkThroughputKbps(primary) : '...'} / ${secondary !== null ? fmtNetworkThroughputKbps(secondary) : '...'}` : '--',
+          subText: 'RX / TX',
+          sev: monitorCardSeverity(card && card.severity_kind, values),
+        };
+      }
       return {
         valueText: (primary !== null || secondary !== null) ? `${primary !== null ? Math.round(primary) : '...'} / ${secondary !== null ? Math.round(secondary) : '...'}` : '--',
         subText: subtextFallback,
         sev: monitorCardSeverity(card && card.severity_kind, values),
       };
     case 'disk_temp_usage':
-      return {
-        valueText: primary !== null ? `${primary.toFixed(1)}°C` : '--',
-        subText: secondary !== null ? `${secondary.toFixed(1)}% used` : (subtextFallback || 'Temperature / Usage'),
-        sev: monitorCardSeverity(card && card.severity_kind, values),
-      };
+      {
+        const available = secondary !== null ? secondary > 0 : true;
+        const diskName = metricValueText(metrics, card.tertiary_metric_key);
+        return {
+          valueText: (available && primary !== null) ? `${primary.toFixed(1)}°C` : '--',
+          subText: available ? (diskName || subtextFallback || 'Disk sensor') : 'No sensor',
+          sev: available ? monitorCardSeverity(card && card.severity_kind, values) : null,
+        };
+      }
     case 'integer':
       return {
         valueText: primary !== null ? `${Math.round(primary)}` : '--',
@@ -1561,7 +988,7 @@ function monitorCardViewModel(card, metrics, workloadMode) {
 }
 function updateMonitorCardsFromMetadata(s, workloadMode) {
   const metrics = (s && s.last_metrics && typeof s.last_metrics === 'object') ? s.last_metrics : {};
-  monitorDashboardGroups(s).forEach((group) => {
+  visibleMonitorDashboardGroups(s).forEach((group) => {
     const cards = Array.isArray(group && group.cards) ? group.cards : [];
     cards.forEach((card) => {
       const view = monitorCardViewModel(card, metrics, workloadMode);
@@ -1575,112 +1002,14 @@ function updateMonitorCardsFromMetadata(s, workloadMode) {
 }
 function updateMonitorDashboard(s) {
   if (!s || typeof s !== 'object') return;
-  const workloadMode = previewUiMode(s);
+  const modeToken = String((s && s.platform_mode) || '').trim().toLowerCase().replace(/[-_]/g, '');
+  const workloadMode = modeToken === 'homeassistant' ? 'homeassistant' : 'host';
   renderMonitorDashboardSections(s);
   renderMonitorDetailSections(s);
   const m = (s.last_metrics && typeof s.last_metrics === 'object') ? s.last_metrics : {};
-  updateSummaryBarFromMetadata(s, workloadMode);
   updateMonitorCardsFromMetadata(s, workloadMode);
-  updateMonitorDetailsFromMetadata(s);
-  renderIntegrationOverview(s);
-  updateEspPreview(s);
+  updateMonitorDetailsFromMetadata(s, workloadMode);
 }
-function updateEspPreview(s) {
-  const m = (s && s.last_metrics && typeof s.last_metrics === 'object') ? s.last_metrics : {};
-  const cs = (s && s.comm_status && typeof s.comm_status === 'object') ? s.comm_status : {};
-  const num = (k) => {
-    if (!Object.prototype.hasOwnProperty.call(m, k)) return null;
-    const n = Number(m[k]);
-    return Number.isFinite(n) ? n : null;
-  };
-  const cpu = num('CPU'), mem = num('MEM'), temp = num('TEMP');
-  const rx = num('RX'), tx = num('TX'), diskPct = num('DISKPCT'), diskTemp = num('DISK');
-  const gpuUtil = num('GPUU'), gpuTemp = num('GPUT');
-  const up = num('UP');
-  const dockRun = m.DOCKRUN ?? '--', dockStop = m.DOCKSTOP ?? '--';
-  const vmRun = m.VMSRUN ?? '--', vmPause = m.VMSPAUSE ?? '--', vmStop = m.VMSSTOP ?? '--';
-  const power = String(m.POWER || 'RUNNING');
-  const serialPort = (s && s.config && s.config.serial_port) ? String(s.config.serial_port) : '';
-  const lastMetricsAge = Number(s && s.last_metrics_age_s);
-  const telemetryStale = Number.isFinite(lastMetricsAge) && lastMetricsAge > 15;
-  const brightness = 255;
-
-  const rxHistRaw = historyOf(s, 'RX');
-  const txHistRaw = historyOf(s, 'TX');
-  const netScale = pickNetScaleKbps([...rxHistRaw, ...txHistRaw, rx, tx]);
-  const rxHist = scaleHistoryToPct(rxHistRaw, netScale);
-  const txHist = scaleHistoryToPct(txHistRaw, netScale);
-  const cpuHist = historyOf(s,'CPU');
-  const memHist = historyOf(s,'MEM');
-  const cpuTempHist = historyOf(s,'TEMP');
-  const diskTempHist = historyOf(s,'DISK');
-  const diskUsageHist = historyOf(s,'DISKPCT');
-  const gpuUtilHist = historyOf(s,'GPUU');
-  const gpuTempHist = historyOf(s,'GPUT');
-  const host = (s && typeof s.host_name === 'string') ? s.host_name.trim() : '';
-
-  metricText('espNetRxVal', rx !== null ? fmtEspMBps(rx) : '--');
-  metricText('espNetTxVal', tx !== null ? fmtEspMBps(tx) : '--');
-  const netGraphEl = document.getElementById('espNetGraph');
-  const netLoadingEl = document.getElementById('espNetLoading');
-  const netScaleEl = document.getElementById('espNetScale');
-  if (netGraphEl) netGraphEl.innerHTML = espDualGraphSvg(rxHist, txHist);
-  if (netLoadingEl) netLoadingEl.textContent = '';
-  if (netScaleEl) netScaleEl.textContent = fmtNetScaleLabel(netScale);
-
-  metricText('espSysCpuVal', cpu !== null ? `${Math.round(cpu)}` : '--');
-  metricText('espSysMemVal', mem !== null ? `${Math.round(mem)}` : '--');
-  const sysGraphEl = document.getElementById('espSysGraph');
-  const sysGraphLoading = document.getElementById('espSysLoading');
-  if (sysGraphEl) sysGraphEl.innerHTML = espDualGraphSvg(cpuHist, memHist);
-  if (sysGraphLoading) sysGraphLoading.textContent = '';
-
-  metricText('espCpuTempVal', temp !== null ? `${Math.round(temp)}` : '--');
-  const cpuTempGraphEl = document.getElementById('espCpuTempGraph');
-  const cpuTempLoadingEl = document.getElementById('espCpuTempLoading');
-  if (cpuTempGraphEl) cpuTempGraphEl.innerHTML = espSingleGraphSvg(cpuTempHist, '#38BDF8');
-  if (cpuTempLoadingEl) cpuTempLoadingEl.textContent = '';
-
-  metricText('espDiskTempVal', diskTemp !== null ? `${Math.round(diskTemp)}` : '--');
-  const diskTempGraphEl = document.getElementById('espDiskTempGraph');
-  const diskTempLoadingEl = document.getElementById('espDiskTempLoading');
-  if (diskTempGraphEl) diskTempGraphEl.innerHTML = espSingleGraphSvg(diskTempHist, '#A855F7');
-  if (diskTempLoadingEl) diskTempLoadingEl.textContent = '';
-
-  metricText('espDiskUsageVal', diskPct !== null ? `${Math.round(diskPct)}` : '--');
-  const diskUsageGraphEl = document.getElementById('espDiskUsageGraph');
-  const diskUsageLoadingEl = document.getElementById('espDiskUsageLoading');
-  if (diskUsageGraphEl) diskUsageGraphEl.innerHTML = espSingleGraphSvg(diskUsageHist, '#38BDF8');
-  if (diskUsageLoadingEl) diskUsageLoadingEl.textContent = '';
-
-  metricText('espGpuUtilVal', gpuUtil !== null ? `${Math.round(gpuUtil)}` : '--');
-  metricText('espGpuTempVal', gpuTemp !== null ? `${Math.round(gpuTemp)}` : '--');
-  const gpuGraphEl = document.getElementById('espGpuGraph');
-  const gpuLoadingEl = document.getElementById('espGpuLoading');
-  if (gpuGraphEl) gpuGraphEl.innerHTML = espDualGraphSvg(gpuUtilHist, gpuTempHist);
-  if (gpuLoadingEl) gpuLoadingEl.textContent = '';
-
-  metricText('espUptimeVal', up !== null ? fmtEspUptime(up) : '--');
-  const hostNameVal = document.getElementById('espHostNameVal');
-  if (hostNameVal) {
-    hostNameVal.textContent = host || 'Waiting for host...';
-    hostNameVal.classList.toggle('is-empty', !host);
-  }
-  renderEspActivityRows(buildActivityItemsFromStatus(s), s);
-
-  metricText('espBrightnessVal', String(brightness));
-  setEspSliderValue('espBrightnessFill', 'espBrightnessKnob', brightness, 255);
-
-  espPreviewDockerItems = applyDockerPreviewOverrides(parseDockerCompact(m.DOCKER));
-  espPreviewVmItems = applyVmPreviewOverrides(parseVmCompact(m.VMS));
-  renderEspDockerRows(espPreviewDockerItems, telemetryStale ? 'stale' : 'live');
-  renderEspVmRows(espPreviewVmItems, telemetryStale ? 'stale' : 'live');
-
-  metricText('espFooterPort', '');
-  refreshEspPreviewChrome();
-  refreshEspPreviewActiveModal();
-}
-
 async function pollLogs() {
   try {
     const r = await fetch(`${routeUrl('logs', 'api/logs')}?since=${nextLogId}`);
@@ -1691,7 +1020,22 @@ async function pollLogs() {
 }
 function isMetricLogRowText(text) {
   const t = String(text || '');
-  return /\b[A-Z][A-Z0-9_]*=.*\bPOWER=/.test(t);
+  return /\bBROWSER_METRICS=/.test(t) || /\b[A-Z][A-Z0-9_]*=.*\bPOWER=/.test(t);
+}
+function isIssueLogRowText(text) {
+  return classifyLogSeverity(text).issue;
+}
+function setLogFilterPillState(btn, active) {
+  if (!btn) return;
+  btn.classList.toggle('active', !!active);
+  btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+}
+function renderLogControls() {
+  setLogFilterPillState(document.getElementById('logsFilterAllBtn'), mainLogFilter === 'all');
+  setLogFilterPillState(document.getElementById('logsFilterIssuesBtn'), mainLogFilter === 'issues');
+  setLogFilterPillState(document.getElementById('toggleHideMetricLogsBtn'), hideMetricLogs);
+  setLogFilterPillState(document.getElementById('toggleLogsFollowBtn'), followMainLogs);
+  setLogFilterPillState(document.getElementById('toggleCommFollowBtn'), followCommLogs);
 }
 function renderMainLogs() {
   const box = document.getElementById('logs');
@@ -1699,28 +1043,45 @@ function renderMainLogs() {
   const atBottom = Math.abs((box.scrollHeight - box.clientHeight) - box.scrollTop) < 8;
   let rows = mainLogRows;
   if (hideMetricLogs) rows = rows.filter((r)=> !isMetricLogRowText(r && r.text));
+  if (mainLogFilter === 'issues') rows = rows.filter((r)=> isIssueLogRowText(r && r.text));
   if (!rows.length) {
-    box.textContent = 'No logs yet. Start the agent or click Refresh to load recent output.';
+    box.textContent = mainLogFilter === 'issues'
+      ? 'No warnings or errors in the current log window.'
+      : 'No bridge log entries.';
   } else {
-    box.textContent = rows.map((r)=> String((r && r.text) || '')).join('');
+    box.innerHTML = rows.map((r)=> renderLogRowHtml(r && r.text)).join('');
   }
-  if (atBottom) box.scrollTop = box.scrollHeight;
+  if (followMainLogs || atBottom) box.scrollTop = box.scrollHeight;
+}
+function renderCommLogs() {
+  const box = document.getElementById('commLogs');
+  if (!box) return;
+  const atBottom = Math.abs((box.scrollHeight - box.clientHeight) - box.scrollTop) < 8;
+  if (!commLogRows.length) {
+    box.textContent = 'No bridge events.';
+  } else {
+    box.innerHTML = commLogRows.map((r)=> renderLogRowHtml(r && r.text)).join('');
+  }
+  if (followCommLogs || atBottom) box.scrollTop = box.scrollHeight;
 }
 async function pollCommLogs() {
   try {
     const r = await fetch(`${routeUrl('comm_logs', 'api/comm-logs')}?since=${nextCommLogId}`);
     const data = await r.json();
-    const box = document.getElementById('commLogs');
-    if (!box) return;
-    if (box.textContent === 'No communication events yet. Serial disconnects/reconnects will appear here.') box.textContent = '';
-    for (const row of data.lines) { box.textContent += row.text; nextCommLogId = row.id + 1; }
-    box.scrollTop = box.scrollHeight;
+    for (const row of data.lines) { commLogRows.push(row); nextCommLogId = row.id + 1; }
+    renderCommLogs();
   } catch (_) {}
 }
 function setResult(el, text, isError) {
   if (!el) return;
   el.textContent = text;
   el.style.color = isError ? 'var(--danger)' : '';
+}
+function setActiveSourceHint(id, text, isWarning = false) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text || '';
+  el.style.color = text ? (isWarning ? 'var(--warning)' : 'var(--muted)') : '';
 }
 function setSensorChip(chipId, mode, text) {
   const el = document.getElementById(chipId);
@@ -1738,22 +1099,14 @@ function currentSelectValues(selectEl, includeSynthetic = true) {
 }
 function updateSensorValidationChips() {
   const cpuInput = document.getElementById('cpuTempSensorInput');
-  const fanInput = document.getElementById('fanSensorInput');
   const cpuSel = document.getElementById('cpuTempSensorSelect');
-  const fanSel = document.getElementById('fanSensorSelect');
 
   const cpuVal = cpuInput ? String(cpuInput.value || '').trim() : '';
-  const fanVal = fanInput ? String(fanInput.value || '').trim() : '';
   const cpuChoices = new Set(currentSelectValues(cpuSel, false));
-  const fanChoices = new Set(currentSelectValues(fanSel, false));
 
   if (!cpuVal) setSensorChip('cpuTempSensorChip', 'auto', 'Auto');
   else if (cpuChoices.has(cpuVal)) setSensorChip('cpuTempSensorChip', 'detected', 'Detected');
   else setSensorChip('cpuTempSensorChip', 'missing', 'Not detected');
-
-  if (!fanVal) setSensorChip('fanSensorChip', 'auto', 'Auto');
-  else if (fanChoices.has(fanVal)) setSensorChip('fanSensorChip', 'detected', 'Detected');
-  else setSensorChip('fanSensorChip', 'missing', 'Not detected');
 }
 function updateSerialPortValidationChip() {
   const input = document.getElementById('serialPortInput');
@@ -1876,12 +1229,71 @@ function syncCpuSensorSelection(preferredValue) {
   }
   syncSavedSelectOptions(sel, value, value);
 }
-function getConfiguredFanSensorValue() {
-  const input = document.getElementById('fanSensorInput');
+function updateTelemetrySourceHints(s) {
+  const rows = [
+    ['ifaceResultActive', getConfiguredInterfaceValue(), String((s && s.active_iface) || '').trim(), 'interface'],
+    ['diskResultActive', getConfiguredDiskValues().selectedValue, String((s && s.active_disk) || '').trim(), 'disk device'],
+    ['cpuTempSensorResultActive', getConfiguredCpuSensorValue(), String((s && s.active_cpu_temp_sensor) || '').trim(), 'CPU temp sensor'],
+  ];
+  rows.forEach(([id, configuredRaw, activeRaw, label]) => {
+    const configured = String(configuredRaw || '').trim();
+    const active = String(activeRaw || '').trim();
+    if (configured && active) {
+      setActiveSourceHint(
+        String(id),
+        configured === active
+          ? `Active ${label}: ${active}`
+          : `Active ${label}: ${active} (saved override: ${configured})`
+      );
+      return;
+    }
+    if (active) {
+      setActiveSourceHint(String(id), `Active ${label}: ${active} (auto-detected)`);
+      return;
+    }
+    if (configured) {
+      setActiveSourceHint(String(id), `Saved ${label}: ${configured}`);
+      return;
+    }
+    setActiveSourceHint(String(id), '');
+  });
+}
+function getConfiguredDockerSocketValue() {
+  const input = document.getElementById('dockerSocketInput');
   return input ? String(input.value || '').trim() : '';
 }
-function syncFanSensorSelection(preferredValue) {
-  const sel = document.getElementById('fanSensorSelect');
+function syncDockerSocketSelection(preferredValue) {
+  const sel = document.getElementById('dockerSocketSelect');
+  if (!sel) return;
+  const value = String(preferredValue || '').trim();
+  if (!value) {
+    syncSavedSelectOptions(sel, [], '');
+    sel.value = '';
+    return;
+  }
+  syncSavedSelectOptions(sel, value, value);
+}
+function getConfiguredVirshBinaryValue() {
+  const input = document.getElementById('virshBinaryInput');
+  return input ? String(input.value || '').trim() : '';
+}
+function syncVirshBinarySelection(preferredValue) {
+  const sel = document.getElementById('virshBinarySelect');
+  if (!sel) return;
+  const value = String(preferredValue || '').trim();
+  if (!value) {
+    syncSavedSelectOptions(sel, [], '');
+    sel.value = '';
+    return;
+  }
+  syncSavedSelectOptions(sel, value, value);
+}
+function getConfiguredVirshUriValue() {
+  const input = document.getElementById('virshUriInput');
+  return input ? String(input.value || '').trim() : '';
+}
+function syncVirshUriSelection(preferredValue) {
+  const sel = document.getElementById('virshUriSelect');
   if (!sel) return;
   const value = String(preferredValue || '').trim();
   if (!value) {
@@ -1994,36 +1406,97 @@ async function refreshCpuSensorChoices() {
     updateSensorValidationChips();
   }
 }
-async function refreshFanSensorChoices() {
-  const btn = document.getElementById('refreshFanSensorBtn');
-  const sel = document.getElementById('fanSensorSelect');
-  const result = document.getElementById('fanSensorResult');
+async function refreshDockerSocketChoices() {
+  const btn = document.getElementById('refreshDockerSocketBtn');
+  const sel = document.getElementById('dockerSocketSelect');
+  const result = document.getElementById('dockerSocketResult');
   if (!btn || !sel || !result) return;
   btn.disabled = true;
   setResult(result, 'Refreshing...');
   try {
     const data = await fetchHardwareChoices();
-    const rows = data && Array.isArray(data.fan_sensors) ? data.fan_sensors : [];
-    fillSelect(sel, rows, '(no fan sensors found)');
-    const configured = getConfiguredFanSensorValue();
-    syncFanSensorSelection(configured);
+    const rows = data && Array.isArray(data.docker_sockets) ? data.docker_sockets : [];
+    fillSelect(sel, rows, '(no docker sockets found)');
+    const configured = getConfiguredDockerSocketValue();
+    syncDockerSocketSelection(configured);
     if (configured) {
       const detected = rows.includes(configured);
       setResult(
         result,
         detected
-          ? `Found ${rows.length} fan sensor(s). Saved sensor ${configured} selected.`
-          : `Found ${rows.length} fan sensor(s). Saved sensor ${configured} is not currently detected.`,
+          ? `Found ${rows.length} Docker socket(s). Saved socket ${configured} selected.`
+          : `Found ${rows.length} Docker socket(s). Saved socket ${configured} is not currently detected.`,
         !detected
       );
     } else {
-      setResult(result, rows.length ? `Found ${rows.length} fan sensor(s)` : 'No fan sensors detected');
+      setResult(result, rows.length ? `Found ${rows.length} Docker socket(s)` : 'No Docker sockets detected');
     }
   } catch (_) {
-    setResult(result, 'Failed to load fan sensors', true);
+    setResult(result, 'Failed to load Docker sockets', true);
   } finally {
     btn.disabled = false;
-    updateSensorValidationChips();
+  }
+}
+async function refreshVirshBinaryChoices() {
+  const btn = document.getElementById('refreshVirshBinaryBtn');
+  const sel = document.getElementById('virshBinarySelect');
+  const result = document.getElementById('virshBinaryResult');
+  if (!btn || !sel || !result) return;
+  btn.disabled = true;
+  setResult(result, 'Refreshing...');
+  try {
+    const data = await fetchHardwareChoices();
+    const rows = data && Array.isArray(data.virsh_binaries) ? data.virsh_binaries : [];
+    fillSelect(sel, rows, '(no virsh binaries found)');
+    const configured = getConfiguredVirshBinaryValue();
+    syncVirshBinarySelection(configured);
+    if (configured) {
+      const detected = rows.includes(configured);
+      setResult(
+        result,
+        detected
+          ? `Found ${rows.length} virsh binary path(s). Saved binary ${configured} selected.`
+          : `Found ${rows.length} virsh binary path(s). Saved binary ${configured} is not currently detected.`,
+        !detected
+      );
+    } else {
+      setResult(result, rows.length ? `Found ${rows.length} virsh binary path(s)` : 'No virsh binaries detected');
+    }
+  } catch (_) {
+    setResult(result, 'Failed to load virsh binaries', true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+async function refreshVirshUriChoices() {
+  const btn = document.getElementById('refreshVirshUriBtn');
+  const sel = document.getElementById('virshUriSelect');
+  const result = document.getElementById('virshUriResult');
+  if (!btn || !sel || !result) return;
+  btn.disabled = true;
+  setResult(result, 'Refreshing...');
+  try {
+    const data = await fetchHardwareChoices();
+    const rows = data && Array.isArray(data.virsh_uris) ? data.virsh_uris : [];
+    fillSelect(sel, rows, '(no virsh URIs found)');
+    const configured = getConfiguredVirshUriValue();
+    syncVirshUriSelection(configured);
+    if (configured) {
+      const detected = rows.includes(configured);
+      setResult(
+        result,
+        detected
+          ? `Found ${rows.length} virsh URI(s). Saved URI ${configured} selected.`
+          : `Found ${rows.length} virsh URI(s). Saved URI ${configured} is not currently detected.`,
+        !detected
+      );
+    } else {
+      setResult(result, rows.length ? `Found ${rows.length} virsh URI(s)` : 'No virsh URIs detected');
+    }
+  } catch (_) {
+    setResult(result, 'Failed to load virsh URIs', true);
+  } finally {
+    btn.disabled = false;
   }
 }
 function copySelected(selectId, inputId, resultId, noun) {
@@ -2134,47 +1607,11 @@ async function testSerialPort() {
     btn.disabled = false;
   }
 }
-async function previewHostPowerCommands() {
-  const btn = document.getElementById('previewHostPowerBtn');
-  const box = document.getElementById('hostPowerPreviewBox');
-  const shutdownEl = document.getElementById('shutdownCmdInput');
-  const restartEl = document.getElementById('restartCmdInput');
-  const useSudoEl = document.querySelector('input[name="host_cmd_use_sudo"]');
-  if (!btn || !box || !shutdownEl || !restartEl) return;
-  btn.disabled = true;
-  box.textContent = 'Loading preview...';
-  try {
-    const r = await fetch(routeUrl('host_power_preview', 'api/host-power-preview'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        shutdown_cmd: shutdownEl.value,
-        restart_cmd: restartEl.value,
-        host_cmd_use_sudo: !!(useSudoEl && useSudoEl.checked),
-      }),
-    });
-    const data = await r.json();
-    const items = Array.isArray(data && data.items) ? data.items : [];
-    if (!items.length) {
-      box.textContent = 'No host power commands registered.';
-      return;
-    }
-    box.textContent = items.map((item) => {
-      const trigger = String((item && item.trigger) || (item && item.command_id) || 'command');
-      const resolved = item && item.ok ? item.command : (item && item.message) || 'not available';
-      return `CMD=${trigger} -> ${resolved}`;
-    }).join('\n');
-  } catch (_) {
-    box.textContent = 'Failed to load preview';
-  } finally {
-    btn.disabled = false;
-  }
-}
-
 async function detectHostPowerDefaults() {
   const btn = document.getElementById('detectHostPowerBtn');
   const shutdownEl = document.getElementById('shutdownCmdInput');
   const restartEl = document.getElementById('restartCmdInput');
+  const sudoEl = document.querySelector('input[name="host_cmd_use_sudo"]');
   const result = document.getElementById('hostPowerDetectResult');
   if (!btn || !shutdownEl || !restartEl || !result) return;
   result.style.color = '';
@@ -2193,7 +1630,10 @@ async function detectHostPowerDefaults() {
     else if (data && typeof data.shutdown_cmd === 'string') shutdownEl.value = data.shutdown_cmd;
     if (byId.host_restart && typeof byId.host_restart.default_command === 'string') restartEl.value = byId.host_restart.default_command;
     else if (data && typeof data.restart_cmd === 'string') restartEl.value = data.restart_cmd;
-    const osName = (data && data.os) ? data.os : 'host';
+    if (sudoEl && data && Object.prototype.hasOwnProperty.call(data, 'host_cmd_use_sudo')) {
+      sudoEl.checked = Boolean(data.host_cmd_use_sudo);
+    }
+    const osName = platformModeLabel(data && data.os);
     const loadedCount = items.filter((item) => item && typeof item.default_command === 'string' && item.default_command).length;
     if ((shutdownEl.value || restartEl.value)) {
       result.textContent = `Loaded ${loadedCount || 0} registered host power defaults for ${osName}`;
@@ -2204,6 +1644,44 @@ async function detectHostPowerDefaults() {
     }
   } catch (_) {
     result.textContent = 'Failed to detect host power commands';
+    result.style.color = 'var(--danger)';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function checkHostPowerPermissions() {
+  const btn = document.getElementById('checkHostPowerBtn');
+  const shutdownEl = document.getElementById('shutdownCmdInput');
+  const restartEl = document.getElementById('restartCmdInput');
+  const sudoEl = document.querySelector('input[name="host_cmd_use_sudo"]');
+  const result = document.getElementById('hostPowerCheckResult');
+  if (!btn || !shutdownEl || !restartEl || !result) return;
+  result.style.color = '';
+  result.textContent = 'Checking...';
+  btn.disabled = true;
+  try {
+    const r = await fetch(routeUrl('host_power_check', 'api/host-power-check'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shutdown_cmd: shutdownEl.value || '',
+        restart_cmd: restartEl.value || '',
+        host_cmd_use_sudo: Boolean(sudoEl && sudoEl.checked)
+      })
+    });
+    const data = await r.json();
+    const rows = Array.isArray(data && data.checks) ? data.checks : [];
+    const summary = rows.map((row) => {
+      const label = row && row.cmd ? String(row.cmd) : 'command';
+      const ok = row && row.ok ? 'OK' : 'Issue';
+      const message = row && row.message ? String(row.message) : '';
+      return `${label}: ${ok}${message ? ` (${message})` : ''}`;
+    }).join(' · ');
+    result.textContent = summary || (r.ok ? 'Power commands look usable' : 'Power command check failed');
+    result.style.color = r.ok ? 'var(--accent)' : 'var(--danger)';
+  } catch (_) {
+    result.textContent = 'Failed to check host power permissions';
     result.style.color = 'var(--danger)';
   } finally {
     btn.disabled = false;
@@ -2235,7 +1713,7 @@ function initMainLogsBuffer() {
   const box = document.getElementById('logs');
   if (!box) return;
   const txt = String(box.textContent || '');
-  if (!txt || txt === 'No logs yet. Start the agent or click Refresh to load recent output.') {
+  if (!txt || txt === 'No bridge log entries.') {
     mainLogRows = [];
     return;
   }
@@ -2243,11 +1721,41 @@ function initMainLogsBuffer() {
   mainLogRows = parts.map((t, i)=>({ id: -(parts.length - i), text: t }));
   renderMainLogs();
 }
-function toggleHideMetricLogs() {
-  const chk = document.getElementById('hideMetricLogsChk');
-  hideMetricLogs = !!(chk && chk.checked);
-  try { localStorage.setItem(HIDE_METRIC_LOGS_KEY, hideMetricLogs ? '1' : '0'); } catch (_) {}
+function initCommLogsBuffer() {
+  const box = document.getElementById('commLogs');
+  if (!box) return;
+  const txt = String(box.textContent || '');
+  if (!txt || txt === 'No bridge events.') {
+    commLogRows = [];
+    return;
+  }
+  const parts = txt.match(/[^\n]*\n|[^\n]+$/g) || [];
+  commLogRows = parts.map((t, i)=>({ id: -(parts.length - i), text: t }));
+  renderCommLogs();
+}
+function setMainLogFilter(mode) {
+  mainLogFilter = mode === 'issues' ? 'issues' : 'all';
+  try { localStorage.setItem(LOG_FILTER_KEY, mainLogFilter); } catch (_) {}
+  renderLogControls();
   renderMainLogs();
+}
+function toggleHideMetricLogs() {
+  hideMetricLogs = !hideMetricLogs;
+  try { localStorage.setItem(HIDE_METRIC_LOGS_KEY, hideMetricLogs ? '1' : '0'); } catch (_) {}
+  renderLogControls();
+  renderMainLogs();
+}
+function toggleFollowMainLogs() {
+  followMainLogs = !followMainLogs;
+  try { localStorage.setItem(FOLLOW_MAIN_LOGS_KEY, followMainLogs ? '1' : '0'); } catch (_) {}
+  renderLogControls();
+  renderMainLogs();
+}
+function toggleFollowCommLogs() {
+  followCommLogs = !followCommLogs;
+  try { localStorage.setItem(FOLLOW_COMM_LOGS_KEY, followCommLogs ? '1' : '0'); } catch (_) {}
+  renderLogControls();
+  renderCommLogs();
 }
 function initHideMetricLogs() {
   try {
@@ -2256,12 +1764,27 @@ function initHideMetricLogs() {
   } catch (_) {
     hideMetricLogs = false;
   }
-  const chk = document.getElementById('hideMetricLogsChk');
-  if (chk) {
-    chk.checked = hideMetricLogs;
-    chk.addEventListener('change', toggleHideMetricLogs);
+  try {
+    const v = localStorage.getItem(LOG_FILTER_KEY) || localStorage.getItem(LOG_FILTER_KEY_LEGACY);
+    mainLogFilter = (v === 'issues') ? 'issues' : 'all';
+  } catch (_) {
+    mainLogFilter = 'all';
   }
+  try {
+    const v = localStorage.getItem(FOLLOW_MAIN_LOGS_KEY) || localStorage.getItem(FOLLOW_MAIN_LOGS_KEY_LEGACY);
+    followMainLogs = (v !== '0');
+  } catch (_) {
+    followMainLogs = true;
+  }
+  try {
+    const v = localStorage.getItem(FOLLOW_COMM_LOGS_KEY) || localStorage.getItem(FOLLOW_COMM_LOGS_KEY_LEGACY);
+    followCommLogs = (v !== '0');
+  } catch (_) {
+    followCommLogs = true;
+  }
+  renderLogControls();
   renderMainLogs();
+  renderCommLogs();
 }
 
 async function clearCommLogs() {
@@ -2272,7 +1795,8 @@ async function clearCommLogs() {
   try {
     const r = await fetch(routeUrl('comm_logs_clear', 'api/comm-logs/clear'), { method: 'POST' });
     if (r.ok) {
-      box.textContent = 'No communication events yet. Serial disconnects/reconnects will appear here.';
+      commLogRows = [];
+      renderCommLogs();
       nextCommLogId = 1;
     }
   } catch (_) {
@@ -2285,11 +1809,107 @@ function downloadCommLogs() {
   window.location.href = routeUrl('comm_logs_text', 'api/comm-logs/text');
 }
 
+function secretRevealUrl(fieldName) {
+  const template = routeUrl('config_secret_base', 'api/config-secret/__FIELD__');
+  return template.replace('__FIELD__', encodeURIComponent(String(fieldName || '')));
+}
+
+function setSecretToggleState(btn, input, revealed) {
+  if (!btn || !input) return;
+  input.type = revealed ? 'text' : 'password';
+  btn.setAttribute('data-secret-visible', revealed ? '1' : '0');
+  btn.setAttribute('aria-label', revealed ? 'Hide value' : 'Show value');
+  btn.setAttribute('title', revealed ? 'Hide value' : 'Show value');
+  const icon = btn.querySelector('.mdi');
+  if (icon) icon.className = `mdi ${revealed ? 'mdi-eye-outline' : 'mdi-eye-off-outline'}`;
+}
+
+function clearStoredRevealedSecret(input) {
+  if (!input) return;
+  if (String(input.dataset.secretLoaded || '') !== 'stored') return;
+  if (String(input.dataset.secretDirty || '') === '1') return;
+  input.value = '';
+  delete input.dataset.secretLoaded;
+  delete input.dataset.secretDirty;
+}
+
+function hideAllSecretInputs() {
+  const buttons = Array.from(document.querySelectorAll('.secret-toggle-btn'));
+  buttons.forEach((btn) => {
+    const wrap = btn.closest('.secret-input-wrap');
+    const input = wrap ? wrap.querySelector('input') : null;
+    if (!input) return;
+    clearStoredRevealedSecret(input);
+    setSecretToggleState(btn, input, false);
+  });
+}
+
+async function initSecretToggles() {
+  const buttons = Array.from(document.querySelectorAll('.secret-toggle-btn'));
+  buttons.forEach((btn) => {
+    const wrap = btn.closest('.secret-input-wrap');
+    const input = wrap ? wrap.querySelector('input') : null;
+    if (!input) return;
+    setSecretToggleState(btn, input, false);
+    input.addEventListener('input', () => {
+      if (String(input.dataset.secretLoaded || '') === 'stored') {
+        input.dataset.secretDirty = '1';
+      }
+    });
+    btn.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+    });
+    btn.addEventListener('click', async () => {
+      const revealed = btn.getAttribute('data-secret-visible') === '1';
+      if (revealed) {
+        clearStoredRevealedSecret(input);
+        setSecretToggleState(btn, input, false);
+        return;
+      }
+      const fieldName = String(btn.getAttribute('data-secret-toggle') || input.getAttribute('name') || '').trim();
+      const shouldFetchStored = !!fieldName
+        && fieldName !== 'webui_password'
+        && !String(input.value || '').trim()
+        && String(input.getAttribute('placeholder') || '').trim() === '...';
+      let canReveal = true;
+      if (shouldFetchStored) {
+        btn.disabled = true;
+        try {
+          const resp = await fetch(secretRevealUrl(fieldName), { cache: 'no-store' });
+          if (!resp.ok) throw new Error(`secret fetch failed: ${resp.status}`);
+          const payload = await resp.json();
+          if (payload && payload.ok && String(payload.field || '') === fieldName) {
+            const resolvedValue = String(payload.value || '');
+            if (!resolvedValue) {
+              canReveal = false;
+            } else {
+              input.value = resolvedValue;
+              input.dataset.secretLoaded = 'stored';
+              input.dataset.secretDirty = '0';
+            }
+          } else {
+            canReveal = false;
+          }
+        } catch (err) {
+          canReveal = false;
+        } finally {
+          btn.disabled = false;
+        }
+      }
+      if (!canReveal) {
+        setSecretToggleState(btn, input, false);
+        return;
+      }
+      setSecretToggleState(btn, input, true);
+    });
+  });
+}
+
 function initSectionState() {
   try {
     const savedRaw = localStorage.getItem(UI_SECTIONS_KEY) || localStorage.getItem(UI_SECTIONS_KEY_LEGACY);
     const saved = savedRaw ? JSON.parse(savedRaw) : null;
-    const sections = document.querySelectorAll('details.section[data-section-key]');
+    const sections = document.querySelectorAll('details[data-section-key]');
     sections.forEach((el) => {
       const sectionKey = el.getAttribute('data-section-key');
       if (saved && sectionKey && Object.prototype.hasOwnProperty.call(saved, sectionKey)) {
@@ -2309,6 +1929,66 @@ function initSectionState() {
       });
     });
   } catch (_) {}
+}
+
+function initSetupShell() {
+  const navButtons = Array.from(document.querySelectorAll('[data-setup-nav]'));
+  const panes = Array.from(document.querySelectorAll('[data-setup-pane]'));
+  if (!navButtons.length || !panes.length) return;
+  const paneKeys = new Set(panes.map((el) => String(el.getAttribute('data-setup-pane') || '')));
+  function applyPane(key) {
+    const target = paneKeys.has(key) ? key : String(navButtons[0].getAttribute('data-setup-nav') || '');
+    hideAllSecretInputs();
+    navButtons.forEach((btn) => btn.classList.toggle('active', String(btn.getAttribute('data-setup-nav') || '') === target));
+    panes.forEach((pane) => pane.classList.toggle('active', String(pane.getAttribute('data-setup-pane') || '') === target));
+    try { localStorage.setItem(SETUP_PANE_KEY, target); } catch (_) {}
+  }
+  navButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyPane(String(btn.getAttribute('data-setup-nav') || ''));
+    });
+  });
+  let saved = '';
+  try {
+    saved = localStorage.getItem(SETUP_PANE_KEY) || localStorage.getItem(SETUP_PANE_KEY_LEGACY) || '';
+  } catch (_) {
+    saved = '';
+  }
+  applyPane(String(saved || navButtons[0].getAttribute('data-setup-nav') || ''));
+}
+
+function initSetupSubnavs() {
+  const buttons = Array.from(document.querySelectorAll('[data-subnav-group][data-subnav-target]'));
+  if (!buttons.length) return;
+  const groups = Array.from(new Set(buttons.map((btn) => String(btn.getAttribute('data-subnav-group') || '')).filter(Boolean)));
+  groups.forEach((group) => {
+    const groupButtons = buttons.filter((btn) => String(btn.getAttribute('data-subnav-group') || '') === group);
+    const panes = Array.from(document.querySelectorAll(`[data-subpane-group="${group}"]`));
+    if (!groupButtons.length || !panes.length) return;
+    const paneKeys = new Set(panes.map((pane) => String(pane.getAttribute('data-subpane-key') || '')));
+    function applySubpane(key) {
+      const fallback = String(groupButtons[0].getAttribute('data-subnav-target') || '');
+      const target = paneKeys.has(key) ? key : fallback;
+      hideAllSecretInputs();
+      groupButtons.forEach((btn) => btn.classList.toggle('active', String(btn.getAttribute('data-subnav-target') || '') === target));
+      panes.forEach((pane) => pane.classList.toggle('active', String(pane.getAttribute('data-subpane-key') || '') === target));
+      try { localStorage.setItem(`${SETUP_SUBPANE_KEY_PREFIX}${group}`, target); } catch (_) {}
+    }
+    groupButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        applySubpane(String(btn.getAttribute('data-subnav-target') || ''));
+      });
+    });
+    let saved = '';
+    try {
+      saved = localStorage.getItem(`${SETUP_SUBPANE_KEY_PREFIX}${group}`)
+        || localStorage.getItem(`${SETUP_SUBPANE_KEY_PREFIX_LEGACY}${group}`)
+        || '';
+    } catch (_) {
+      saved = '';
+    }
+    applySubpane(String(saved || groupButtons[0].getAttribute('data-subnav-target') || ''));
+  });
 }
 
 const testSerialBtn = document.getElementById('testSerialBtn');
@@ -2338,14 +2018,26 @@ const refreshCpuTempSensorBtn = document.getElementById('refreshCpuTempSensorBtn
 if (refreshCpuTempSensorBtn) { refreshCpuTempSensorBtn.addEventListener('click', refreshCpuSensorChoices); }
 const useCpuTempSensorBtn = document.getElementById('useCpuTempSensorBtn');
 if (useCpuTempSensorBtn) { useCpuTempSensorBtn.addEventListener('click', function() { copySelected('cpuTempSensorSelect', 'cpuTempSensorInput', 'cpuTempSensorResult', 'CPU sensor'); }); }
-const refreshFanSensorBtn = document.getElementById('refreshFanSensorBtn');
-if (refreshFanSensorBtn) { refreshFanSensorBtn.addEventListener('click', refreshFanSensorChoices); }
-const useFanSensorBtn = document.getElementById('useFanSensorBtn');
-if (useFanSensorBtn) { useFanSensorBtn.addEventListener('click', function() { copySelected('fanSensorSelect', 'fanSensorInput', 'fanSensorResult', 'fan sensor'); }); }
+const refreshDockerSocketBtn = document.getElementById('refreshDockerSocketBtn');
+if (refreshDockerSocketBtn) { refreshDockerSocketBtn.addEventListener('click', refreshDockerSocketChoices); }
+const useDockerSocketBtn = document.getElementById('useDockerSocketBtn');
+if (useDockerSocketBtn) { useDockerSocketBtn.addEventListener('click', function() { copySelected('dockerSocketSelect', 'dockerSocketInput', 'dockerSocketResult', 'Docker socket'); }); }
+const refreshVirshBinaryBtn = document.getElementById('refreshVirshBinaryBtn');
+if (refreshVirshBinaryBtn) { refreshVirshBinaryBtn.addEventListener('click', refreshVirshBinaryChoices); }
+const useVirshBinaryBtn = document.getElementById('useVirshBinaryBtn');
+if (useVirshBinaryBtn) { useVirshBinaryBtn.addEventListener('click', function() { copySelected('virshBinarySelect', 'virshBinaryInput', 'virshBinaryResult', 'virsh binary'); }); }
+const refreshVirshUriBtn = document.getElementById('refreshVirshUriBtn');
+if (refreshVirshUriBtn) { refreshVirshUriBtn.addEventListener('click', refreshVirshUriChoices); }
+const useVirshUriBtn = document.getElementById('useVirshUriBtn');
+if (useVirshUriBtn) { useVirshUriBtn.addEventListener('click', function() { copySelected('virshUriSelect', 'virshUriInput', 'virshUriResult', 'virsh URI'); }); }
 const cpuTempSensorInput = document.getElementById('cpuTempSensorInput');
 if (cpuTempSensorInput) { cpuTempSensorInput.addEventListener('input', function() { updateSensorValidationChips(); syncCpuSensorSelection(cpuTempSensorInput.value); }); }
-const fanSensorInput = document.getElementById('fanSensorInput');
-if (fanSensorInput) { fanSensorInput.addEventListener('input', function() { updateSensorValidationChips(); syncFanSensorSelection(fanSensorInput.value); }); }
+const dockerSocketInput = document.getElementById('dockerSocketInput');
+if (dockerSocketInput) { dockerSocketInput.addEventListener('input', function() { syncDockerSocketSelection(dockerSocketInput.value); }); }
+const virshBinaryInput = document.getElementById('virshBinaryInput');
+if (virshBinaryInput) { virshBinaryInput.addEventListener('input', function() { syncVirshBinarySelection(virshBinaryInput.value); }); }
+const virshUriInput = document.getElementById('virshUriInput');
+if (virshUriInput) { virshUriInput.addEventListener('input', function() { syncVirshUriSelection(virshUriInput.value); }); }
 const diskDeviceInput = document.getElementById('diskDeviceInput');
 if (diskDeviceInput) { diskDeviceInput.addEventListener('input', syncDiskSelection); }
 const diskTempDeviceInput = document.getElementById('diskTempDeviceInput');
@@ -2353,37 +2045,317 @@ if (diskTempDeviceInput) { diskTempDeviceInput.addEventListener('input', syncDis
 refreshInterfaceChoices();
 refreshDiskChoices();
 refreshCpuSensorChoices();
-refreshFanSensorChoices();
+refreshDockerSocketChoices();
+refreshVirshBinaryChoices();
+refreshVirshUriChoices();
 updateSensorValidationChips();
 const clearLogsBtn = document.getElementById('clearLogsBtn');
 if (clearLogsBtn) { clearLogsBtn.addEventListener('click', clearLogs); }
 const downloadLogsBtn = document.getElementById('downloadLogsBtn');
 if (downloadLogsBtn) { downloadLogsBtn.addEventListener('click', downloadLogs); }
+const logsFilterAllBtn = document.getElementById('logsFilterAllBtn');
+if (logsFilterAllBtn) { logsFilterAllBtn.addEventListener('click', function() { setMainLogFilter('all'); }); }
+const logsFilterIssuesBtn = document.getElementById('logsFilterIssuesBtn');
+if (logsFilterIssuesBtn) { logsFilterIssuesBtn.addEventListener('click', function() { setMainLogFilter('issues'); }); }
+const toggleHideMetricLogsBtn = document.getElementById('toggleHideMetricLogsBtn');
+if (toggleHideMetricLogsBtn) { toggleHideMetricLogsBtn.addEventListener('click', toggleHideMetricLogs); }
+const toggleLogsFollowBtn = document.getElementById('toggleLogsFollowBtn');
+if (toggleLogsFollowBtn) { toggleLogsFollowBtn.addEventListener('click', toggleFollowMainLogs); }
 const clearCommLogsBtn = document.getElementById('clearCommLogsBtn');
 if (clearCommLogsBtn) { clearCommLogsBtn.addEventListener('click', clearCommLogs); }
 const downloadCommLogsBtn = document.getElementById('downloadCommLogsBtn');
 if (downloadCommLogsBtn) { downloadCommLogsBtn.addEventListener('click', downloadCommLogs); }
+const toggleCommFollowBtn = document.getElementById('toggleCommFollowBtn');
+if (toggleCommFollowBtn) { toggleCommFollowBtn.addEventListener('click', toggleFollowCommLogs); }
 const detectHostPowerBtn = document.getElementById('detectHostPowerBtn');
 if (detectHostPowerBtn) { detectHostPowerBtn.addEventListener('click', detectHostPowerDefaults); }
-const previewHostPowerBtn = document.getElementById('previewHostPowerBtn');
-if (previewHostPowerBtn) { previewHostPowerBtn.addEventListener('click', previewHostPowerCommands); }
+const checkHostPowerBtn = document.getElementById('checkHostPowerBtn');
+if (checkHostPowerBtn) { checkHostPowerBtn.addEventListener('click', checkHostPowerPermissions); }
+initSecretToggles();
 initSectionState();
+initSetupShell();
+initSetupSubnavs();
 initMainLogsBuffer();
+initCommLogsBuffer();
 initHideMetricLogs();
+initThemeMode();
 updateSerialPortValidationChip();
-initEspPreview();
 window.addEventListener('resize', requestLayoutSync);
 const viewSetupBtn = document.getElementById('viewSetupBtn');
 if (viewSetupBtn) { viewSetupBtn.addEventListener('click', function() { setMonitorMode('setup'); }); }
+const viewFirmwareBtn = document.getElementById('viewFirmwareBtn');
+if (viewFirmwareBtn) { viewFirmwareBtn.addEventListener('click', function() { setMonitorMode('firmware'); }); }
 const viewMonitorBtn = document.getElementById('viewMonitorBtn');
 if (viewMonitorBtn) { viewMonitorBtn.addEventListener('click', function() { setMonitorMode('monitor'); }); }
+const viewPagesBtn = document.getElementById('viewPagesBtn');
+if (viewPagesBtn) { viewPagesBtn.addEventListener('click', function() { setMonitorMode('pages'); }); }
+const viewLogsBtn = document.getElementById('viewLogsBtn');
+if (viewLogsBtn) { viewLogsBtn.addEventListener('click', function() { setMonitorMode('logs'); }); }
 initViewMode();
 requestLayoutSync();
 setInterval(pollStatus, 2000);
 setInterval(pollLogs, 900);
 setInterval(pollCommLogs, 900);
-updateMetricPreview({});
 updateMonitorDashboard({ last_metrics: {}, metric_history: {} });
 pollStatus();
 pollLogs();
 pollCommLogs();
+
+// ---- The Firmware tab (firmware_routes.py): the display's facts and settings, its Wake Host network, firmware
+// updates over USB, crash records and recovery. What it offers follows the display's DEV (its CAPS). ----
+function initFirmwareTab() {
+  const root = document.getElementById('firmwareView');
+  const base = routeUrl('firmware', '');
+  if (!root || !base) return;
+  const displayBase = base.replace(/firmware$/, 'display');
+  const $ = (id) => document.getElementById(id);
+  let last = null;
+  let selected = '';
+  let settingsTouched = false;
+  // The brightness slider is not refreshed from the display while it is dragged, nor until the display's CFG carries
+  // the value sent (or 3 s pass), so it does not jump back.
+  let brightHeld = false;
+  let brightSent = null;
+  let brightSentAt = 0;
+  let busy = false;
+
+  function durationText(seconds) {
+    const n = Number(seconds);
+    const [v, unit] = n % 3600 === 0 ? [n / 3600, 'hour'] : n % 60 === 0 ? [n / 60, 'minute'] : [n, 'second'];
+    return v + ' ' + unit + (v === 1 ? '' : 's');
+  }
+  function setSettingValue(input, value) {
+    if (input.tagName !== 'SELECT') { input.value = value != null ? value : ''; return; }
+    if (value == null) return;
+    // A timeout set another way (the display's screen, an older page) that is not in the list is added to it.
+    input.querySelectorAll('option[data-extra]').forEach((o) => { if (o.value !== String(value)) o.remove(); });
+    if (!Array.from(input.options).some((o) => o.value === String(value))) {
+      const opt = document.createElement('option');
+      opt.value = String(value);
+      opt.textContent = durationText(value);
+      opt.setAttribute('data-extra', '1');
+      const after = Array.from(input.options).find((o) => Number(o.value) > Number(value));
+      input.insertBefore(opt, after || null);
+    }
+    input.value = String(value);
+  }
+  function showBright() {
+    const v = Number($('fwSetBRIGHT').value);
+    $('fwSetBRIGHTValue').textContent = Number.isFinite(v) && $('fwSetBRIGHT').dataset.known ? Math.round(v / 255 * 100) + ' %' : '-';
+  }
+  // Sleep must come after the screensaver (the display reads an earlier sleep as screensaver + 1 s).
+  function limitSleep(pick) {
+    const ss = Number($('fwSetSSAVER').value);
+    const sleep = $('fwSetSLEEP');
+    Array.from(sleep.options).forEach((o) => { o.disabled = Number(o.value) <= ss; });
+    if (pick && Number(sleep.value) <= ss) {
+      const next = Array.from(sleep.options).find((o) => !o.disabled);
+      if (next) sleep.value = next.value;
+    }
+  }
+
+  function note(id, text, bad) {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = text || '';
+    el.style.color = bad ? 'var(--danger)' : '';
+  }
+  async function call(method, url, body, isForm) {
+    const opts = { method: method, headers: {} };
+    if (isForm) opts.body = body;
+    else if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+    const resp = await fetch(url, opts);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || data.ok === false) throw new Error(data.message || ('HTTP ' + resp.status));
+    return data;
+  }
+  function fact(label, value) {
+    return '<div><dt>' + escapeHtml(label) + '</dt><dd>' + escapeHtml(value || '-') + '</dd></div>';
+  }
+  function kb(n) { return Math.round((Number(n) || 0) / 1024) + ' KB'; }
+
+  function render(s) {
+    last = s;
+    const d = s.display || {};
+    const dev = d.dev || {};
+    const caps = d.caps || [];
+    const idf = d.kind === 'esp-idf';
+    const can = (cap) => idf && caps.includes(cap) && (s.recovery || {}).phase !== 'running';
+    const update = (s.jobs || {}).update || null;
+    const updating = !!update && (update.phase === 'sending' || update.phase === 'confirming');
+
+    $('fwDisplayKind').textContent = !s.agent_running ? 'Host Bridge\'s agent is not running (start it in Setup).'
+      : idf ? 'ESP-IDF firmware'
+      : d.kind === 'esphome' ? 'This display sends no DEV: it runs the ESPHome firmware (telemetry only, no firmware actions here), or it is starting up.'
+      : 'No display connected.';
+    $('fwFacts').innerHTML = idf ? [
+      fact('Firmware', dev.FW), fact('Build', dev.BUILD), fact('Slot', dev.SLOT), fact('Image', dev.IMG),
+      fact('Layout', dev.LAYOUT), fact('Last reset', dev.RESET),
+    ].join('') : '';
+    const w = d.wifi || {};
+    const wifiText = !w.state ? '-' : (String(w.state).toUpperCase() === 'CONNECTED'
+      ? 'Connected to ' + (w.ssid || '?') + (w.ip ? ', ' + w.ip : '') + (w.rssi_dbm != null ? ', ' + w.rssi_dbm + ' dBm' : '')
+      : String(w.state).toLowerCase().replace(/^./, (c) => c.toUpperCase()) + (w.ssid ? ' (' + w.ssid + ')' : ''));
+    $('fwWifiStatus').textContent = wifiText;
+    $('fwWakeBtn').disabled = !can('settings') || updating;
+
+    const st = d.settings || {};
+    const bright = $('fwSetBRIGHT');
+    const brightWaiting = brightSent != null && Date.now() - brightSentAt < 3000 && String(st.BRIGHT) !== String(brightSent);
+    if (!brightHeld && !brightWaiting && st.BRIGHT != null) { bright.value = st.BRIGHT; bright.dataset.known = '1'; }
+    bright.disabled = !can('settings') || updating;
+    showBright();
+    document.querySelectorAll('#fwSettingsCard [data-setting]').forEach((input) => {
+      const key = input.getAttribute('data-setting');
+      if (key === 'BRIGHT') return;
+      if (!settingsTouched && document.activeElement !== input) setSettingValue(input, st[key]);
+      input.disabled = !can('settings');
+    });
+    limitSleep(false);
+    $('fwSettingsSaveBtn').disabled = !can('settings') || updating;
+
+    $('fwWifiSaved').textContent = !idf ? '-' : (st.WIFI ? st.WIFI + (st.WIFIPW === '1' ? ' (password saved)' : ' (open network)') : 'None');
+    $('fwWifiSaveBtn').disabled = !can('wifi') || updating;
+    $('fwWifiForgetBtn').disabled = !can('wifi') || updating || !st.WIFI;
+
+    const releases = s.releases || [];
+    if (selected && !releases.some((r) => r.id === selected)) selected = '';
+    if (!selected && releases.length) selected = releases[0].id;
+    $('fwReleases').innerHTML = releases.length ? releases.map((r) => {
+      const current = idf && r.build === dev.BUILD;
+      return '<label class="fw-release"><input type="radio" name="fwRelease" value="' + escapeHtml(r.id) + '"' +
+        (r.id === selected ? ' checked' : '') + '> <strong>' + escapeHtml(r.version) + '</strong> <code>' +
+        escapeHtml(r.build) + '</code> ' + kb(r.size) + ', built ' + escapeHtml(r.date) +
+        (r.recoverable ? ', whole archive' : '') + (current ? ' <em>(on the display)</em>' : '') +
+        ' <button type="button" class="secondary fw-release-del" data-release="' + escapeHtml(r.id) + '">Remove</button></label>';
+    }).join('') : '<div class="hint">No releases added yet.</div>';
+    const chosen = releases.find((r) => r.id === selected);
+    $('fwInstallBtn').disabled = !can('update') || updating || !chosen || (chosen && chosen.build === dev.BUILD) || dev.IMG === 'pending';
+
+    const wrap = $('fwProgressWrap');
+    if (update) {
+      const pct = update.size ? Math.min(100, Math.round(100 * (update.sent || 0) / update.size)) : 0;
+      wrap.hidden = update.phase !== 'sending';
+      $('fwProgressBar').style.width = pct + '%';
+      note('fwUpdateNote', (update.phase === 'confirming' ? 'Waiting for the display to confirm the new firmware: ' : '') +
+        (update.text || ''), update.phase === 'failed');
+    } else {
+      wrap.hidden = true;
+      if (!busy) note('fwUpdateNote', !idf ? '' : !caps.includes('update') ? 'This display\'s firmware cannot be updated over USB.'
+        : dev.IMG === 'pending' ? 'The display\'s firmware has not confirmed itself yet.' : '');
+    }
+
+    $('fwCoreState').textContent = !idf ? '-' : !caps.includes('coredump') ? 'This display\'s firmware keeps no crash records.'
+      : dev.CORE === '1' ? 'The display kept a crash record: read it to save it here.' : 'The display has no crash record.';
+    const core = (s.jobs || {}).core || null;
+    $('fwCoreBtn').disabled = !can('coredump') || updating || dev.CORE !== '1' || (core && core.phase === 'reading');
+    if (core) note('fwCoreNote', core.text, core.phase === 'failed');
+    $('fwCoreList').innerHTML = (s.crash_records || []).map((c) =>
+      '<li><a href="' + escapeHtml(base + '/core/' + encodeURIComponent(c.file)) + '">' + escapeHtml(c.file) + '</a> ' +
+      kb(c.size) + ', from ' + escapeHtml(c.fw || '?') + ' build ' + escapeHtml(c.build || '?') +
+      (c.running_build && c.running_build !== c.build ? ' (the display went back to ' + escapeHtml(c.running_fw || '?') + ')' : '') + ', saved ' +
+      escapeHtml(new Date((c.saved_at || 0) * 1000).toLocaleString()) + '</li>').join('');
+
+    const sel = $('fwRecoverRelease');
+    const whole = releases.filter((r) => r.recoverable);
+    const keep = sel.value;
+    sel.innerHTML = whole.length ? whole.map((r) => '<option value="' + escapeHtml(r.id) + '">' + escapeHtml(r.version + ' ' + r.build) + '</option>').join('')
+      : '<option value="">No whole archive added</option>';
+    if (keep && whole.some((r) => r.id === keep)) sel.value = keep;
+    const rec = s.recovery || {};
+    $('fwRecoverBtn').disabled = !whole.length || !s.esptool || rec.phase === 'running' || updating;
+    if (rec.phase) note('fwRecoverNote', rec.text, rec.phase === 'failed');
+    else if (!s.esptool) note('fwRecoverNote', 'esptool is not installed where Host Bridge runs (pip install esptool).', false);
+    const log = $('fwRecoverLog');
+    log.hidden = !(rec.log && rec.log.length);
+    log.textContent = (rec.log || []).join('\n');
+  }
+
+  async function refresh() {
+    if (!document.body.classList.contains('view-firmware') && last) return;
+    try { render(await call('GET', base)); } catch (err) { note('fwDisplayNote', 'Could not read the display\'s state: ' + err.message, true); }
+  }
+  async function act(noteId, fn, okText) {
+    busy = true;
+    note(noteId, 'Working...');
+    try { await fn(); if (okText) note(noteId, okText); } catch (err) { note(noteId, err.message, true); }
+    busy = false;
+    refresh();
+  }
+
+  $('fwReleases').addEventListener('change', (e) => { if (e.target.name === 'fwRelease') { selected = e.target.value; if (last) render(last); } });
+  $('fwReleases').addEventListener('click', (e) => {
+    const id = e.target.getAttribute && e.target.getAttribute('data-release');
+    if (!id) return;
+    e.preventDefault();
+    if (!window.confirm('Remove release ' + id + ' from Host Bridge? (The display is not changed.)')) return;
+    act('fwUpdateNote', () => call('DELETE', base + '/releases/' + encodeURIComponent(id)), 'Removed');
+  });
+  $('fwReleaseAddBtn').addEventListener('click', () => {
+    const input = $('fwReleaseFile');
+    if (!input.files || !input.files.length) { note('fwUpdateNote', 'Choose a .bin or .zip file first', true); return; }
+    const form = new FormData();
+    form.append('file', input.files[0]);
+    act('fwUpdateNote', async () => {
+      const data = await call('POST', base + '/releases', form, true);
+      selected = data.release.id;
+      input.value = '';
+      note('fwUpdateNote', 'Added ' + data.release.version + ' (' + data.release.build + ')');
+    });
+  });
+  $('fwInstallBtn').addEventListener('click', () => {
+    const r = ((last || {}).releases || []).find((x) => x.id === selected);
+    const dev = ((last || {}).display || {}).dev || {};
+    if (!r || !window.confirm('Install ' + r.version + ' (' + r.build + ') on the display, replacing ' + (dev.FW || '?') +
+      '? It takes about half a minute to send, then the display restarts. Keep the cable in until it says installed.')) return;
+    act('fwUpdateNote', () => call('POST', base + '/install', { release: r.id }));
+  });
+  $('fwCoreBtn').addEventListener('click', () => act('fwCoreNote', () => call('POST', base + '/core', {})));
+  $('fwRecoverBtn').addEventListener('click', () => {
+    const id = $('fwRecoverRelease').value;
+    const erase = $('fwRecoverErase').checked;
+    if (!id || !window.confirm('Recover the display with ' + id + '? Host Bridge stops its agent, writes the firmware with esptool, and starts it again.' +
+      (erase ? ' The display\'s settings, Wi-Fi and pages will be erased.' : ''))) return;
+    act('fwRecoverNote', () => call('POST', base + '/recover', { release: id, erase_settings: erase }));
+  });
+  $('fwWakeBtn').addEventListener('click', () => act('fwDisplayNote', () => call('POST', displayBase + '/wake', {}), 'Wake sent'));
+  const brightSlider = $('fwSetBRIGHT');
+  brightSlider.addEventListener('input', () => { brightHeld = true; brightSlider.dataset.known = '1'; showBright(); });
+  brightSlider.addEventListener('change', () => {
+    const value = brightSlider.value;
+    act('fwSettingsNote', async () => {
+      try { await call('POST', displayBase + '/settings', { BRIGHT: value }); } finally {
+        brightHeld = false;
+        brightSent = value;
+        brightSentAt = Date.now();
+      }
+    }, 'Brightness sent');
+  });
+  const timeoutInputs = () => Array.from(document.querySelectorAll('#fwSettingsCard [data-setting]')).filter((i) => i.getAttribute('data-setting') !== 'BRIGHT');
+  timeoutInputs().forEach((input) => {
+    input.addEventListener('input', () => { settingsTouched = true; });
+    input.addEventListener('change', () => { settingsTouched = true; if (input.id === 'fwSetSSAVER') limitSleep(true); });
+  });
+  $('fwSettingsSaveBtn').addEventListener('click', () => {
+    const body = {};
+    timeoutInputs().forEach((input) => { body[input.getAttribute('data-setting')] = input.value; });
+    act('fwSettingsNote', async () => { await call('POST', displayBase + '/settings', body); settingsTouched = false; }, 'Sent; the display answers with what it saved');
+  });
+  $('fwWifiSaveBtn').addEventListener('click', () => {
+    const ssid = $('fwWifiSsid').value;
+    const password = $('fwWifiPass').value;
+    act('fwWifiNote', async () => {
+      await call('POST', displayBase + '/wifi', { ssid: ssid, password: password });
+      $('fwWifiPass').value = '';
+    }, 'Sent; the display saves it and joins the network');
+  });
+  $('fwWifiForgetBtn').addEventListener('click', () => {
+    if (!window.confirm('Forget the Wake Host network on the display?')) return;
+    act('fwWifiNote', () => call('POST', displayBase + '/wifi', { forget: true }), 'Sent');
+  });
+  const btn = document.getElementById('viewFirmwareBtn');
+  if (btn) btn.addEventListener('click', () => setTimeout(refresh, 0));
+  setInterval(refresh, 1000);
+  refresh();
+}
+initFirmwareTab();

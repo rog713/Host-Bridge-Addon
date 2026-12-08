@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterable
 
@@ -14,7 +16,6 @@ from .integrations import (
     integration_cfg_to_agent_args,
     validate_integration_cfg,
 )
-
 REDACTED_SECRET_TEXT = "..."
 _BUILTIN_SECRET_FIELDS = frozenset({"webui_password_hash", "webui_session_secret"})
 _APP_DIR_NAME = "esp-host-bridge"
@@ -158,6 +159,12 @@ def webui_default_cfg() -> Dict[str, Any]:
     }
     for field in get_registered_config_fields():
         cfg[field.name] = field.default
+    from .telemetry.hostinfo import current_host
+
+    if current_host().is_macos:
+        from .mac import mac_default_cfg_overrides
+
+        cfg.update(mac_default_cfg_overrides())
     return cfg
 
 
@@ -248,14 +255,32 @@ def validate_cfg(cfg: Dict[str, Any]) -> tuple[bool, str]:
 def load_cfg(path: Path) -> Dict[str, Any]:
     obj = _load_raw_cfg_obj(path)
     if obj is None:
+        if path.exists():
+            # A file that does not read (a hand edit gone wrong, power lost mid-write) is kept beside, not written
+            # over with the defaults: the serial port, the password and the keys in it can be put back from it.
+            bad = path.with_name(f"{path.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
+            try:
+                path.replace(bad)
+                logging.error("config %s did not read; kept as %s, starting from the defaults", path, bad)
+            except OSError as e:
+                logging.error("config %s did not read and could not be set aside: %s", path, e)
         return webui_default_cfg()
     return normalize_cfg(obj)
 
 def atomic_write_json(path: Path, obj: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
+    # Written whole, flushed to the disk and only then put in place, readable by its owner alone (it holds the
+    # password hash, the session secret and API keys).
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(json.dumps(obj, indent=2, sort_keys=True) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
     tmp.replace(path)
 
 
@@ -314,12 +339,22 @@ def redact_cfg(cfg: Dict[str, Any], mask: str = REDACTED_SECRET_TEXT) -> Dict[st
             redacted[name] = _masked_secret_if_present(redacted.get(name), mask)
     return redacted
 
+
+def _apply_platform_power_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    from .telemetry.hostinfo import current_host, power_config_overrides
+
+    out = normalize_cfg(cfg)
+    out.update(power_config_overrides(current_host()))
+    return out
+
+
 def cfg_to_agent_args(cfg: Dict[str, Any]) -> list[str]:
+    cfg = _apply_platform_power_config(cfg)
     argv = [
         "--baud",
         str(_clean_int(cfg.get("baud"), 115200)),
         "--interval",
-        str(_clean_float(cfg.get("interval"), 1.0)),
+        str(max(0.5, _clean_float(cfg.get("interval"), 1.0))),
         "--timeout",
         str(_clean_float(cfg.get("timeout"), 2.0)),
     ]

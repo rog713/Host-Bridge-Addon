@@ -1,3 +1,16 @@
+# Changelog
+
+## 5.0.0
+
+- Host Bridge 5.0.0, for Host Key display firmware 1.0.0 (ESP-IDF). Displays still on ESPHome keep their telemetry.
+- New Firmware tab: install a display release over USB with automatic rollback, read crash records, display settings,
+  the Wake Host network and Wake.
+- New Pages tab: arrange the display's HOME pages by drag and drop.
+- Host Bridge no longer builds ESPHome firmware.
+- The direct web page always asks for a password, set at the first visit. Home Assistant's own panel needs none.
+- Auto-detect opens only Espressif USB devices, so Zigbee and Z-Wave sticks are left alone.
+- The add-on is built from `host-bridge/core`.
+
 ## 2026.03.31.7
 
 - Honored the Home Assistant `X-Ingress-Path` header when building Web UI routes, so ingress-prefixed CSS, JS, forms, and API URLs render correctly behind the Supervisor proxy.
@@ -26,8 +39,6 @@
 
 - Added a Host Bridge version pill to the Web UI.
 - Published the current bridge status UI updates.
-
-# Changelog
 
 ## 2026.03.23.2
 

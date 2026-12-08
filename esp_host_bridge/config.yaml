@@ -1,5 +1,5 @@
 name: "ESP Host Bridge"
-version: "2026.03.31.9"
+version: "5.0.0"
 slug: "esp_host_bridge"
 description: "USB CDC bridge and host telemetry web UI for ESP display devices."
 url: "https://github.com/rog713/ESP-Host-Bridge-Addon"
@@ -19,7 +19,7 @@ panel_title: "ESP Host Bridge"
 host_network: true
 host_uts: true
 hassio_api: true
-hassio_role: manager
+hassio_role: admin
 homeassistant_api: true
 udev: true
 uart: true

@@ -9,14 +9,17 @@ RUN apk add --no-cache \
         lm-sensors \
         nvme-cli \
         pciutils \
+        py3-cryptography \
         py3-flask \
+        py3-pip \
         py3-psutil \
         py3-pyserial \
         py3-websockets \
         py3-yaml \
         procps \
         smartmontools \
-        usbutils
+        usbutils \
+    && pip install --no-cache-dir --break-system-packages "esptool>=4.10,<5"
 
 WORKDIR /opt/esp-host-bridge
 

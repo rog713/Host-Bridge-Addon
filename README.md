@@ -1,6 +1,6 @@
 # ESP Host Bridge Add-on Repository
 
-This directory is the maintained source for the Home Assistant add-on export.
+Home Assistant add-on for Host Bridge 5.0.0.
 
 ## Install
 
@@ -10,10 +10,16 @@ This directory is the maintained source for the Home Assistant add-on export.
 4. Open the Web UI through Home Assistant Ingress or the direct add-on URL.
 5. Open the Web UI and configure your settings there.
 
+## Upgrading from the V4 add-on
+
+The V4 add-on used date versions (2026.03.31.x), which Home Assistant counts as newer than 5.0.0, so it will not offer
+5.0.0 as an update. Stop and uninstall the old add-on, refresh the add-on store, then install ESP Host Bridge again.
+Set the web page password at the first direct visit.
+
 ## What it does
 
 - sends host telemetry to an ESP display over USB CDC
-- shows Home Assistant add-ons, integrations, and recent activity in the Web UI
+- shows Home Assistant add-ons and integrations in the Web UI
 - reads local host metrics such as CPU, memory, network, and disk
 - keeps configuration in the Web UI instead of the Home Assistant Configuration page
 
@@ -21,7 +27,7 @@ This directory is the maintained source for the Home Assistant add-on export.
 
 - `repository.yaml`: Home Assistant repository metadata
 - `esp_host_bridge/`: add-on payload
-- `esp_host_bridge/app/`: vendored `esp_host_bridge` package used to build the add-on image
+- `esp_host_bridge/app/`: the `esp_host_bridge` package used to build the add-on image, copied from Host Bridge core
 
 ## Best fit
 
@@ -31,7 +37,9 @@ If Home Assistant is running on a different machine than the ESP device or the m
 
 ## Reset direct Web UI password
 
-If you forget the direct Web UI password, open the add-on through Home Assistant Ingress, go to `Direct Web UI Security`, and either disable protection or set a new password, then save and restart the add-on.
+Home Assistant's own panel for the add-on (Ingress) needs no extra password: Home Assistant signs you in. Opening the
+add-on's port directly asks for the add-on's password, set at the first direct visit. If you forget it, open the add-on
+through Home Assistant's panel, go to Setup › Authentication, set a new one and save.
 
 ## Credits
 
